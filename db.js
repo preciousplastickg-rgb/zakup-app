@@ -64,6 +64,10 @@ function migrateTablesV4(tables) {
 // поэтому upgrade не нужен: индекс по уже записанным закупкам IndexedDB строит сама.
 db.version(5).stores({ purchases: '++id, &[periodId+year+no], periodId, dt, supplierId, purposeId, status, payment' });
 
+// Версия 6: база товаров, увиденных на базаре: что, у какой точки и почём. Это справка, а не учёт:
+// в остаток, отчёты и архив она не входит. Точка — запись в общем списке поставщиков.
+db.version(6).stores({ finds: '++id, supplierId, at', findPhotos: '++id, findId' });
+
 db.on('populate', tx => {
   seedBazaars(tx);
   tx.table('settings').add({ key: 'org', value: 'Азия Сталь' });
@@ -548,12 +552,37 @@ function mergeArchive({ tables }, label) {
 }
 
 // Чистый старт перед работой: всё учётное стирается, нумерация начинается заново.
-// ФИО, организация и базары остаются: это настройки, а не записи.
+// ФИО, организация и базары остаются: это настройки, а не записи. База товаров тоже остаётся,
+// а с ней и её точки в списке поставщиков.
 function wipeRecords() {
-  const tables = [db.periods, db.advances, db.purchases, db.photos, db.suppliers, db.returns, db.repayments, db.counters, db.auditLog];
-  return db.transaction('rw', [...tables, db.settings], async () => {
+  const tables = [db.periods, db.advances, db.purchases, db.photos, db.returns, db.repayments, db.counters, db.auditLog];
+  return db.transaction('rw', [...tables, db.suppliers, db.finds, db.settings], async () => {
     await Promise.all(tables.map(table => table.clear()));
+    const points = new Set(await db.finds.orderBy('supplierId').keys());
+    await db.suppliers.filter(s => !points.has(s.id)).delete();
     await db.settings.delete('lastBackupAt');
+  });
+}
+
+/* База товаров с базара */
+
+// Фото сжимаются до вызова. removePhotoIds — снимки, убранные в правке.
+function saveFind(id, { name, price, unit, supplierName, phone, place, comment }, newBlobs, removePhotoIds = []) {
+  return db.transaction('rw', db.finds, db.findPhotos, db.suppliers, db.auditLog, async () => {
+    const supplierId = await findOrCreateSupplier(supplierName, place, phone);
+    const record = { name, price, unit, supplierId, place, comment };
+    if (id) await db.finds.update(id, { ...record, changed: nowLocal() });
+    else id = await db.finds.add({ ...record, at: nowLocal() });
+    await db.findPhotos.bulkDelete(removePhotoIds);
+    await db.findPhotos.bulkAdd(newBlobs.map(blob => ({ findId: id, blob })));
+    return id;
+  });
+}
+
+function deleteFind(id) {
+  return db.transaction('rw', db.finds, db.findPhotos, async () => {
+    await db.findPhotos.where('findId').equals(id).delete();
+    await db.finds.delete(id);
   });
 }
 

@@ -507,7 +507,7 @@ async function buildBackup() {
   const zip = new JSZip();
   const tables = {};
   for (const table of db.tables) {
-    if (table.name !== 'photos') tables[table.name] = await table.toArray();
+    if (table.name !== 'photos' && table.name !== 'findPhotos') tables[table.name] = await table.toArray();
   }
   const photoName = photoNamer(tables.purchases);
   tables.photos = [];
@@ -515,6 +515,16 @@ async function buildBackup() {
     const file = photoName(meta.purchaseId);
     zip.file(file, blob);
     tables.photos.push({ ...meta, file });
+  });
+  // У записи базы нет номера, поэтому снимок называется по её id.
+  const findShots = new Map();
+  tables.findPhotos = [];
+  await db.findPhotos.each(({ blob, ...meta }) => {
+    const n = (findShots.get(meta.findId) || 0) + 1;
+    findShots.set(meta.findId, n);
+    const file = `photos/base-${meta.findId}_${n}.jpg`;
+    zip.file(file, blob);
+    tables.findPhotos.push({ ...meta, file });
   });
   zip.file('data.json', JSON.stringify({ schemaVersion: db.verno, exportedAt: nowLocal(), tables }, null, 1));
   // JPEG уже сжат, повторное сжатие только потратит заряд.
@@ -534,9 +544,15 @@ async function readBackup(file) {
     tables.bazaars = BAZAARS.map((name, i) => ({ id: i + 1, name, active: true }));
   }
   if (tables && data.schemaVersion < 4 && Array.isArray(tables.periods)) migrateTablesV4(tables);
+  // До версии 6 базы товаров не было.
+  if (tables && data.schemaVersion < 6) {
+    tables.finds = [];
+    tables.findPhotos = [];
+  }
   if (!tables || db.tables.some(table => !Array.isArray(tables[table.name]))) throw new BackupError('Файл бэкапа неполный.');
   const photos = await unzipPhotos(zip, tables.photos, 'В файле бэкапа не хватает фото.');
-  return { exportedAt: data.exportedAt, tables: { ...tables, photos } };
+  const findPhotos = await unzipPhotos(zip, tables.findPhotos, 'В файле бэкапа не хватает фото.');
+  return { exportedAt: data.exportedAt, tables: { ...tables, photos, findPhotos } };
 }
 
 /* Архив закрытых периодов: фото пережимаются, файл уходит с телефона через «Поделиться» */

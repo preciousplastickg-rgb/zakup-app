@@ -67,7 +67,7 @@ h1,h2,h3{font-family:var(--f-display);margin:0;text-wrap:balance;letter-spacing:
 .stack{display:flex;flex-direction:column;gap:12px}
 .row{display:flex;align-items:center;gap:10px}
 .spacer{flex:1}
-#ua-note:empty,#p-over:empty,#a-note:empty,#f-photo-list:empty,#ar-note:empty,#q-list:empty,#h-notes:empty,#f-over:empty,#f-goods-list:empty,#i-notes:empty,#r-notes:empty,#cl-notes:empty,#cl-left:empty,#r-reopen:empty{display:none}
+#ua-note:empty,#p-over:empty,#a-note:empty,#f-photo-list:empty,#ar-note:empty,#q-list:empty,#h-notes:empty,#f-over:empty,#f-goods-list:empty,#ff-list:empty,#bs-hint:empty,#bs-bought:empty,#i-notes:empty,#r-notes:empty,#cl-notes:empty,#cl-left:empty,#r-reopen:empty{display:none}
 .struck{text-decoration:line-through}
 
 /* top bar */
@@ -131,6 +131,7 @@ h1,h2,h3{font-family:var(--f-display);margin:0;text-wrap:balance;letter-spacing:
 .item .a{font-family:var(--f-mono);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
 .item .a.good{color:var(--good)}
 .item .a .tag{margin:2px 0 0;font-family:var(--f-body)}
+.item .a small{display:block;font-size:12px;color:var(--muted);font-family:var(--f-body)}
 .item.storno .t,.item.storno .a{text-decoration:line-through;color:var(--muted)}
 .item.plain{grid-template-columns:1fr auto}
 .tag{display:inline-block;font-size:11px;font-weight:600;padding:1px 6px;border-radius:4px;margin-left:4px;vertical-align:1px}
@@ -155,6 +156,7 @@ textarea.input{min-height:70px;resize:vertical}
 .chip input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
 .chip span{display:inline-flex;align-items:center;min-height:44px;padding:8px 13px;border:1px solid var(--line);border-radius:999px;background:var(--surface);font-size:14px;font-weight:500}
 .chip input:checked + span{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.price-row{display:grid;grid-template-columns:1fr 112px;gap:8px}
 .chip.warnchip input:checked + span{background:var(--warn);border-color:var(--warn);color:var(--surface)}
 .photo{display:flex;align-items:center;gap:14px;border:1.5px dashed var(--line);border-radius:12px;padding:14px;background:var(--surface);cursor:pointer;min-height:84px}
 .photo-state{display:flex;align-items:center;gap:14px}
@@ -286,7 +288,7 @@ tr[data-open]{cursor:pointer}
 
 /* tab bar */
 .tabbar{position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--surface);border-top:1px solid var(--line);padding:6px max(16px,env(safe-area-inset-right,0px)) calc(6px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px))}
-.tabbar .inner{max-width:428px;margin:0 auto;display:grid;grid-template-columns:repeat(3,1fr)}
+.tabbar .inner{max-width:428px;margin:0 auto;display:grid;grid-template-columns:repeat(4,1fr)}
 .tab{border:0;background:none;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 0;font-size:11.5px;font-weight:600;color:var(--muted);cursor:pointer;min-height:48px}
 .tab svg{width:22px;height:22px}
 .tab[aria-current="true"]{color:var(--accent)}
@@ -321,6 +323,54 @@ tr[data-open]{cursor:pointer}
   <div class="section-h"><h3>Операции периода</h3><span class="muted tnum" id="h-count"></span></div>
   <button class="linkbtn" type="button" id="h-filter" hidden></button>
   <div class="list" id="h-list"></div>
+</section>
+
+<!-- BASE: что где продаётся -->
+<section id="v-base" class="stack" hidden>
+  <div class="brand"><h1>База</h1><span class="org">что где продаётся</span><span class="spacer"></span><span class="label tnum" id="bs-count"></span></div>
+  <button class="btn primary full" id="bs-add" type="button"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Записать товар</button>
+  <button class="btn full" id="bs-same" type="button" hidden></button>
+  <input class="input" id="bs-q" type="search" inputmode="search" enterkeyhint="search" placeholder="Товар, точка, базар или цена" aria-label="Поиск в базе и закупках" autocomplete="off" autocorrect="off" spellcheck="false">
+  <div class="muted hint" id="bs-hint"></div>
+  <div class="list" id="bs-list"></div>
+  <div class="stack" id="bs-bought"></div>
+</section>
+
+<!-- FIND FORM -->
+<section id="v-findform" class="stack" hidden>
+  <div class="top"><button class="back" type="button" data-go="back">‹ Назад</button><h2 id="ff-title">Запись в базу</h2></div>
+  <div class="field"><label class="label" for="ff-name">Товар</label>
+    <input class="input" id="ff-name" placeholder="Например, профлист С21" autocomplete="off" autocapitalize="sentences" autocorrect="off" spellcheck="false" enterkeyhint="next">
+    <div class="suggest" id="ff-name-suggest"></div></div>
+  <div class="field"><span class="label">Фото</span>
+    <div class="thumbs" id="ff-list"></div>
+    <label class="photo" for="ff-photo">
+      <span class="ic"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></span>
+      <span><b id="ff-photo-title">Сфотографировать</b><br><span class="muted hint">Товар, ценник или точку. Можно несколько снимков.</span></span>
+    </label>
+    <input class="file-input" type="file" id="ff-photo" accept="image/*" capture="environment" tabindex="-1" aria-label="Фото для базы">
+    <label class="linkbtn pick" for="ff-photo-lib">Выбрать из галереи</label>
+    <input class="file-input" type="file" id="ff-photo-lib" accept="image/*" multiple tabindex="-1" aria-label="Фото для базы из галереи"></div>
+  <div class="field"><label class="label" for="ff-price">Цена, сом</label>
+    <div class="price-row"><input class="input" id="ff-price" inputmode="decimal" placeholder="Необязательно" autocomplete="off"><select class="input" id="ff-unit" aria-label="За единицу"><option value="">ед. —</option><option value="шт">за шт</option><option value="м">за м</option><option value="п.м.">за п.м.</option><option value="м²">за м²</option><option value="м³">за м³</option><option value="кг">за кг</option><option value="т">за т</option><option value="л">за л</option><option value="уп.">за уп.</option><option value="лист">за лист</option><option value="меш.">за меш.</option><option value="рулон">за рулон</option><option value="рейс">за рейс</option><option value="час">за час</option><option value="услуга">за услуга</option></select></div></div>
+  <div class="field"><label class="label" for="ff-point">Точка</label>
+    <input class="input" id="ff-point" placeholder="Продавец, ряд или контейнер" autocomplete="off" autocapitalize="sentences" autocorrect="off" spellcheck="false" enterkeyhint="next">
+    <div class="suggest" id="ff-point-suggest"></div></div>
+  <div class="field"><label class="label" for="ff-phone">Телефон</label>
+    <input class="input" id="ff-phone" type="tel" inputmode="tel" placeholder="Необязательно" autocomplete="off"></div>
+  <div class="field"><span class="label">Базар</span>
+    <div class="chips" id="ff-place"></div>
+    <div class="row" id="ff-place-new" hidden><input class="input" id="ff-place-name" placeholder="Название базара" aria-label="Название базара" autocomplete="off"><button class="btn" type="button" id="ff-place-save">Добавить</button></div>
+    <button class="linkbtn" type="button" id="ff-place-add">+ Добавить базар</button></div>
+  <div class="field"><label class="label" for="ff-comment">Комментарий</label>
+    <textarea class="input" id="ff-comment" placeholder="Например, размеры, наличие, условия"></textarea></div>
+  <div class="sticky-save"><div class="inner"><button class="btn primary full" id="ff-save" type="button">Сохранить в базу</button></div></div>
+</section>
+
+<!-- FIND CARD -->
+<section id="v-find" class="stack" hidden>
+  <div class="top"><button class="back" type="button" data-go="back">‹ Назад</button><h2 id="fd-title"></h2></div>
+  <div id="fd-body" class="stack"></div>
 </section>
 
 <!-- NEW PURCHASE -->
@@ -596,9 +646,9 @@ tr[data-open]{cursor:pointer}
 <!-- WIPE -->
 <section id="v-wipe" class="stack" hidden>
   <div class="top"><button class="back" type="button" data-go="more">‹ Настройки</button><h2>Удаление записей</h2></div>
-  <div class="note bad"><span>Будут удалены все закупки, выдачи, периоды, фото, поставщики и журнал изменений. Нумерация начнётся с №001. Отменить это нельзя.</span></div>
+  <div class="note bad"><span>Будут удалены все закупки, выдачи, периоды, фото закупок, поставщики и журнал изменений. Нумерация начнётся с №001. Отменить это нельзя.</span></div>
   <div class="sum" id="w-sum"></div>
-  <p class="muted hint">ФИО, организация и базары останутся.</p>
+  <p class="muted hint">ФИО, организация, базары и база товаров останутся. Точки из базы останутся в списке поставщиков.</p>
   <button class="btn full" type="button" id="w-backup">Сначала сохранить копию</button>
   <div class="field"><label class="label" for="w-word">Для подтверждения введите слово УДАЛИТЬ</label>
     <input class="input" id="w-word" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false"></div>
@@ -615,6 +665,7 @@ tr[data-open]{cursor:pointer}
 
 <nav class="tabbar" id="tabbar" hidden><div class="inner">
   <button class="tab" type="button" data-go="home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M7 15h4"/></svg>Подотчёт</button>
+  <button class="tab" type="button" data-go="base"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-7-6.1-7-11.5a7 7 0 0 1 14 0C19 14.9 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>База</button>
   <button class="tab" type="button" data-go="report"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h7"/></svg>Отчёт</button>
   <button class="tab" type="button" data-go="more"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h10"/></svg>Настройки</button>
 </div></nav>

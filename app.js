@@ -7,9 +7,9 @@ const MONEY_METHOD = { cash: 'Наличные', transfer: 'Перевод' };  
 const ADV_METHOD = { cash: 'Наличные', transfer: 'Перевод на карту' };
 const TYPES = { goods: 'Товар', service: 'Услуга' };
 const UNITS = ['шт', 'м', 'п.м.', 'м²', 'м³', 'кг', 'т', 'л', 'уп.', 'лист', 'меш.', 'рулон', 'рейс', 'час', 'услуга'];
-const VIEWS = ['home', 'new', 'done', 'card', 'search', 'adv', 'items', 'report', 'close', 'more', 'dict', 'restore', 'archive', 'unarchive', 'wipe', 'log', 'list', 'supplier', 'entry', 'repay'];
-const PHOTO_VIEWS = ['card', 'items', 'supplier'];   // экраны со снимками из базы: ссылки на них живут, пока экран открыт
-const TABS = ['home', 'report', 'more'];
+const VIEWS = ['home', 'new', 'done', 'card', 'search', 'adv', 'items', 'report', 'close', 'more', 'dict', 'restore', 'archive', 'unarchive', 'wipe', 'log', 'list', 'supplier', 'entry', 'repay', 'base', 'find', 'findform'];
+const PHOTO_VIEWS = ['card', 'items', 'supplier', 'find'];   // экраны со снимками из базы: ссылки на них живут, пока экран открыт
+const TABS = ['home', 'base', 'report', 'more'];
 const ANDROID = /Android/.test(navigator.userAgent);
 // Chrome на Android отклоняет эти файлы в «Поделиться», хотя canShare отвечает true.
 const ANDROID_NO_SHARE = /\.(xlsx|zip)$/;
@@ -161,7 +161,7 @@ async function showHome() {
   show('home');
 }
 
-const NAV = { home: showHome, report: () => showReport(), more: showMore, card: () => openCard(cardId), search: () => openSearch(), back: goBack };
+const NAV = { home: showHome, base: showBase, report: () => showReport(), more: showMore, card: () => openCard(cardId), search: () => openSearch(), back: goBack };
 
 // Строка списка с data-open="вид:id" открывает свою карточку, а «Назад» вернёт к списку.
 const OPEN = {
@@ -170,6 +170,7 @@ const OPEN = {
   return: id => openEntry('return', id),
   repayment: id => openEntry('repayment', id),
   supplier: id => openSupplier(id),
+  find: id => openFind(id),
   period: id => showReport(id),
 };
 
@@ -181,7 +182,8 @@ document.addEventListener('click', e => {
 });
 
 function hasUnsavedInput() {
-  return viewSnapshot !== snapshotView(currentView) || (currentView === 'new' && form.photoJobs.length > 0);
+  return viewSnapshot !== snapshotView(currentView) || (currentView === 'new' && form.photoJobs.length > 0) ||
+    (currentView === 'findform' && findForm.changed);
 }
 
 const leaveGuarded = () => currentView !== 'search' && hasUnsavedInput() && Date.now() - leaveWarnedAt > LEAVE_CONFIRM_MS;
@@ -720,7 +722,7 @@ function fillForm({ editing, no, balance, bazaars, suppliers, history, place, ty
   applyPayment();
 }
 
-// prefill — кнопки «Ещё у этого поставщика» и «Повторить закупку»: остаётся ввести только сумму.
+// prefill — кнопки «Ещё у этого поставщика», «Повторить закупку» и «Купить» в базе: остаётся ввести только сумму.
 async function openNew(prefill = null) {
   form.repaid = 0;
   const [no, sum, bazaars, suppliers, history] = await Promise.all([
@@ -749,6 +751,8 @@ async function openNew(prefill = null) {
   if (prefill) {
     $('f-name').value = prefill.goodsName || '';
     pickSupplier(prefill.supplierName);
+    // Из базы: базар, где товар видели.
+    if (prefill.place) renderPlaces(prefill.place);
   }
   updateOverspendNote();
   show('new');
@@ -1812,12 +1816,14 @@ function renderDebtRow(d) {
 }
 
 async function openSupplier(id) {
-  const [supplier, purchases, debts, shots] = await Promise.all([
+  const [supplier, purchases, debts, shots, finds] = await Promise.all([
     db.suppliers.get(id),
     db.purchases.where('supplierId').equals(id).toArray(),
     getDebts(),
     getSupplierPhotos(id),
+    db.finds.where('supplierId').equals(id).toArray(),
   ]);
+  finds.sort((a, b) => b.at.localeCompare(a.at) || b.id - a.id);
   const own = debts.filter(d => d.supplierId === id);
   const left = sumLeft(own);
   const active = purchases.filter(p => p.status === 'active');
@@ -1838,15 +1844,381 @@ async function openSupplier(id) {
       : '') +
     `<div class="section-h"><h3>Все закупки</h3><span class="muted tnum">${purchases.length}</span></div>` +
     `<div class="list">${purchases.length ? sortOps(await purchaseOps(purchases)).map(renderOperation).join('') : '<div class="empty">Закупок пока нет.</div>'}</div>` +
+    (finds.length
+      ? `<div class="section-h"><h3>В базе</h3><span class="muted tnum">${finds.length}</span></div><div class="list">${finds.map(renderFindRow).join('')}</div>`
+      : '') +
     (shots.length
       ? '<div class="section-h"><h3>Фото поставщика</h3></div>' + shots.map(({ blob, purchase }) =>
         `<img class="photo-full" src="${viewPhotoUrl(blob)}" alt="Фото поставщика, закупка №${pad3(purchase.no)}" loading="lazy" decoding="async"><p class="muted hint">Закупка №${pad3(purchase.no)}, ${dFull(purchase.dt)}</p>`).join('')
       : '') +
+    '<button class="btn full" type="button" id="sp-find">Записать товар этой точки</button>' +
     '<button class="btn full" type="button" id="sp-edit">Изменить данные поставщика</button>';
   if (left) $('sp-repay').onclick = () => drill(() => openRepay(own.map(d => d.id)));
+  $('sp-find').onclick = () => drill(() => openFindForm({ point: { supplierName: supplier.name, place: '' } }));
   $('sp-edit').onclick = () => drill(() => openDict('supplier', id));
   show('supplier', () => openSupplier(id));
 }
+
+/* База: что где продаётся. Запись — один товар у одной точки, точка — из общего списка поставщиков. */
+
+const base = { finds: [], purchases: [], purchasesAt: -1, last: null };
+const BASE_LIMIT = 100;
+
+// На странице поставщика точка не повторяется: там у строки только базар.
+function renderFindRow(f) {
+  const where = [f.supplierName, f.place].filter(Boolean).map(esc).join(' · ');
+  const shot = f.shot ? '<span class="tag adv">фото</span>' : '';
+  const price = f.price ? `${money(f.price)}${f.unit ? `<small>за ${esc(f.unit)}</small>` : ''}` : '';
+  return `<button class="item" type="button" data-open="find:${f.id}"><span class="no">${dShort(f.at)}</span><span class="body"><span class="t">${esc(f.name)}</span><span class="s">${shot}${shot && where ? ' ' : ''}${where}</span></span><span class="a">${price}</span></button>`;
+}
+
+// Ищется так же, как закупка: по словам, а строка из цифр — по цене или дате.
+function findEntry(f) {
+  const amounts = f.price ? [compactMoney(f.price)] : [];
+  const words = [f.name, f.supplierName, f.phone, f.place, f.comment, f.unit, dFull(f.at), ...amounts];
+  return { find: f, amounts, date: dFull(f.at), no: '', text: foldText(words.join(' ')) };
+}
+
+async function renderBase() {
+  const [finds, suppliers, shotKeys] = await Promise.all([
+    db.finds.orderBy('at').reverse().toArray(),
+    db.suppliers.toArray(),
+    db.findPhotos.orderBy('findId').keys(),
+  ]);
+  const byId = new Map(suppliers.map(s => [s.id, s]));
+  const withShots = new Set(shotKeys);
+  base.finds = finds.map(f => {
+    const point = byId.get(f.supplierId) || {};
+    return findEntry({ ...f, supplierName: point.name || '', phone: point.phone || '', shot: withShots.has(f.id) });
+  });
+  $('bs-count').textContent = finds.length ? countLabel(finds.length, 'запись', 'записи', 'записей') : '';
+  await renderBaseList();
+}
+
+// Закупки нужны только поиску: читаются при первом запросе и заново после любого изменения данных.
+async function basePurchases() {
+  if (base.purchasesAt !== dataVersion) {
+    const version = dataVersion;
+    const [purchases, suppliers] = await Promise.all([getRecentPurchases(), db.suppliers.toArray()]);
+    const byId = new Map(suppliers.map(s => [s.id, s]));
+    base.purchases = purchases.map(p => searchEntry(p, byId.get(p.supplierId)));
+    base.purchasesAt = version;
+  }
+  return base.purchases;
+}
+
+async function renderBaseList() {
+  const query = $('bs-q').value;
+  const searching = !!query.trim();
+  const found = base.finds.filter(e => entryMatches(e, query));
+  const bought = searching ? (await basePurchases()).filter(e => entryMatches(e, query)) : [];
+  // Пока читались закупки, запрос уже изменился: нарисует следующий вызов.
+  if ($('bs-q').value !== query) return;
+  $('bs-hint').textContent = searching
+    ? `В базе: ${found.length}${bought.length ? ` · покупали: ${bought.length}` : ''}`
+    : (found.length > BASE_LIMIT ? `Показаны последние ${BASE_LIMIT}, остальные найдутся поиском.` : '');
+  $('bs-list').innerHTML = found.length
+    ? found.slice(0, BASE_LIMIT).map(e => renderFindRow(e.find)).join('')
+    : `<div class="empty">${base.finds.length ? 'В базе такого нет.' : 'База пока пуста. Запишите товар, который увидели на базаре: что, у какой точки и почём.'}</div>`;
+  $('bs-bought').innerHTML = bought.length
+    ? `<div class="section-h"><h3>Покупали</h3><span class="muted tnum">${bought.length}</span></div><div class="list">${bought.slice(0, BASE_LIMIT).map(e => renderOperation({ kind: 'purchase', x: e.purchase })).join('')}</div>`
+    : '';
+}
+
+async function showBase() {
+  await renderTab('base', '', renderBase);
+  $('bs-same').hidden = !base.last;
+  if (base.last) $('bs-same').textContent = `Ещё у этой точки: ${base.last.supplierName}`;
+  show('base');
+}
+
+$('bs-add').onclick = () => drill(() => openFindForm());
+$('bs-same').onclick = () => drill(() => openFindForm({ point: base.last }));
+$('bs-q').addEventListener('input', () => renderBaseList());
+
+/* Карточка записи базы */
+
+async function openFind(id) {
+  const x = await db.finds.get(id);
+  if (!x) return showBase();
+  const [point, photos] = await Promise.all([db.suppliers.get(x.supplierId), db.findPhotos.where('findId').equals(id).toArray()]);
+  releaseViewPhotos();
+  $('fd-title').textContent = x.name;
+  $('fd-body').innerHTML =
+    (x.price ? `<div class="row"><span class="amount-hero">${money(x.price)} сом</span>${x.unit ? `<span class="muted">за ${esc(x.unit)}</span>` : ''}</div>` : '') +
+    '<dl class="kv">' +
+    (point ? linkRow('Точка', esc(point.name), `supplier:${point.id}`) : '') +
+    (point && point.phone ? kvRow('Телефон', telLink(point.phone)) : '') +
+    (x.place ? kvRow('Базар', esc(x.place)) : '') +
+    kvRow('Записано', `<span class="tnum">${dFull(x.at)}</span>`) +
+    (x.changed ? kvRow('Изменено', `<span class="tnum">${dFull(x.changed)}</span>`) : '') +
+    (x.comment ? kvRow('Комментарий', esc(x.comment)) : '') +
+    '</dl>' +
+    '<div class="btn-row"><button class="btn primary" type="button" id="fd-buy">Купить</button><button class="btn" type="button" id="fd-edit">Изменить</button></div>' +
+    (point ? '<button class="btn full" type="button" id="fd-same">Ещё товар у этой точки</button>' : '') +
+    (photos.length
+      ? '<div class="section-h"><h3>Фото</h3></div>' + photos.map((p, i) => `<img class="photo-full" src="${viewPhotoUrl(p.blob)}" alt="${esc(x.name)}, фото ${i + 1}" loading="lazy" decoding="async">`).join('')
+      : '') +
+    '<button class="btn danger full" type="button" id="fd-delete"></button>';
+  $('fd-buy').onclick = () => openNew({ type: 'goods', goodsName: x.name, supplierName: point ? point.name : '', place: x.place });
+  $('fd-edit').onclick = () => drill(() => openFindForm({ edit: x }));
+  // Без перехода вглубь: после сохранения «Назад» ведёт туда, откуда открыли эту карточку.
+  if (point) $('fd-same').onclick = () => openFindForm({ point: { supplierName: point.name, place: x.place } });
+  confirmTwice($('fd-delete'), 'Удалить из базы', 'Нажмите ещё раз: удалить запись', async () => {
+    await deleteFind(id);
+    await goBack();
+    toast('Запись удалена из базы');
+  });
+  show('find', () => openFind(id));
+}
+
+/* Запись в базу: на базаре, на ходу, поэтому обязательны только товар и точка */
+
+const findForm = {
+  edit: null,          // запись в правке, null для новой
+  suppliers: [],
+  bazaars: [],
+  finds: [],           // записи базы, новые первыми: подсказки и базар точки
+  history: [],         // действующие закупки, новые первыми
+  names: [],
+  touchedPlace: false, // базар выбран вручную: точка его не меняет
+  autoPhone: '',       // телефон, подставленный от точки: при смене точки он снимается
+  session: {},         // новая форма — новый объект: фото, дожатое для прошлой формы, отсекается
+  shots: [],           // [{ id?, blob?, url }]: id — уже сохранённый снимок
+  removed: [],         // id сохранённых снимков, убранных в правке
+  jobs: [],
+  changed: false,      // фото добавлены или убраны: выход без сохранения только со второго раза
+  saving: false,
+};
+
+function renderFindShots() {
+  $('ff-list').innerHTML = findForm.shots.map((p, i) =>
+    `<span class="thumb"><img src="${p.url}" alt="Фото ${i + 1}"><button type="button" data-index="${i}" aria-label="Удалить фото ${i + 1}"><span>×</span></button></span>`
+  ).join('');
+  $('ff-photo-title').textContent = findForm.shots.length ? 'Добавить ещё фото' : 'Сфотографировать';
+}
+
+function renderFindPlaces(selected) {
+  const names = findForm.bazaars.map(b => b.name);
+  if (selected && !names.includes(selected)) names.push(selected);
+  chips($('ff-place'), 'ffplace', names.map(n => [n, n]), selected);
+}
+
+// Сначала точки, где уже что-то записано или куплено, затем остальные поставщики.
+function pointOptions() {
+  const byId = new Map(findForm.suppliers.map(s => [s.id, s.name]));
+  const recent = [...findForm.finds, ...findForm.history].map(x => byId.get(x.supplierId)).filter(Boolean);
+  return [...new Set([...recent, ...findForm.suppliers.map(s => s.name)])];
+}
+
+function updateFindSuggest() {
+  renderSuggest($('ff-name-suggest'), findForm.names, $('ff-name').value);
+  renderSuggest($('ff-point-suggest'), pointOptions(), $('ff-point').value);
+}
+
+// Точка подставляет свой телефон и базар, где её видели в прошлый раз.
+function applyPointDefaults(name) {
+  const query = name.trim().toLowerCase();
+  const known = findForm.suppliers.find(s => s.name.toLowerCase() === query);
+  if (!known) return;
+  if (!$('ff-phone').value && known.phone) {
+    $('ff-phone').value = known.phone;
+    findForm.autoPhone = known.phone;
+  }
+  if (findForm.touchedPlace) return;
+  const last = findForm.finds.find(f => f.supplierId === known.id && f.place) || findForm.history.find(p => p.supplierId === known.id && p.place);
+  const place = (last && last.place) || known.place;
+  if (place) renderFindPlaces(place);
+}
+
+function dropPointPhone() {
+  if (findForm.autoPhone && $('ff-phone').value === findForm.autoPhone) $('ff-phone').value = '';
+  findForm.autoPhone = '';
+}
+
+function pickPoint(name) {
+  dropPointPhone();
+  $('ff-point').value = name;
+  applyPointDefaults(name);
+  updateFindSuggest();
+}
+
+// edit — запись в правке. point — точка, у которой записывают ещё товар: { supplierName, place }.
+async function openFindForm({ edit = null, point = null } = {}) {
+  const [suppliers, bazaars, finds, history, saved] = await Promise.all([
+    db.suppliers.toArray(),
+    db.bazaars.toArray(),
+    db.finds.orderBy('at').reverse().toArray(),
+    getRecentPurchases(),
+    edit ? db.findPhotos.where('findId').equals(edit.id).toArray() : [],
+  ]);
+  findForm.shots.forEach(p => URL.revokeObjectURL(p.url));
+  const own = edit ? suppliers.find(s => s.id === edit.supplierId) : null;
+  Object.assign(findForm, {
+    edit,
+    suppliers: suppliers.filter(s => !s.archived),
+    bazaars: bazaars.filter(b => b.active),
+    finds,
+    history,
+    names: [...new Set([
+      ...finds.map(f => f.name),
+      ...history.filter(p => typeOf(p) === 'goods').flatMap(p => [p.goodsName, ...p.items.map(i => i.name)]),
+    ].filter(Boolean))],
+    touchedPlace: false,
+    autoPhone: own ? own.phone || '' : '',
+    session: {},
+    shots: saved.map(p => ({ id: p.id, url: URL.createObjectURL(p.blob) })),
+    removed: [],
+    jobs: [],
+    changed: false,
+  });
+  const lastPlace = (finds.find(f => f.place) || history.find(p => p.place) || {}).place || '';
+  $('ff-title').textContent = edit ? 'Правка записи' : 'Запись в базу';
+  $('ff-save').textContent = edit ? 'Сохранить изменения' : 'Сохранить в базу';
+  $('ff-name').value = edit ? edit.name : '';
+  $('ff-price').value = edit && edit.price ? money(edit.price) : '';
+  $('ff-unit').value = edit ? edit.unit || '' : '';
+  $('ff-point').value = own ? own.name : point ? point.supplierName : '';
+  $('ff-phone').value = findForm.autoPhone;
+  $('ff-comment').value = edit ? edit.comment : '';
+  $('ff-place-new').hidden = true;
+  $('ff-place-add').hidden = false;
+  renderFindPlaces(edit ? edit.place : (point && point.place) || lastPlace);
+  if (point && !edit) applyPointDefaults(point.supplierName);
+  renderFindShots();
+  updateFindSuggest();
+  show('findform');
+}
+
+// Снимки сжимаются по одному: несколько полных кадров сразу iPhone может не потянуть по памяти.
+function queueFindPhotos(files) {
+  const { session } = findForm;
+  findForm.changed = true;
+  const previous = findForm.jobs[findForm.jobs.length - 1] || Promise.resolve();
+  findForm.jobs.push(previous.then(async () => {
+    for (const file of files) {
+      let blob;
+      try {
+        blob = await compressPhoto(file);
+      } catch {
+        toast('Не удалось открыть фото. Попробуйте снять ещё раз.');
+        continue;
+      }
+      if (findForm.session !== session) return;
+      findForm.shots.push({ blob, url: URL.createObjectURL(blob) });
+      renderFindShots();
+    }
+  }));
+}
+
+['ff-photo', 'ff-photo-lib'].forEach(id => $(id).addEventListener('change', e => {
+  const files = takePickedFiles(e.target);
+  if (files.length) queueFindPhotos(files);
+}));
+
+$('ff-list').addEventListener('click', e => {
+  const b = e.target.closest('[data-index]');
+  if (!b) return;
+  const [removed] = findForm.shots.splice(Number(b.dataset.index), 1);
+  URL.revokeObjectURL(removed.url);
+  if (removed.id) findForm.removed.push(removed.id);
+  findForm.changed = true;
+  renderFindShots();
+});
+
+$('ff-name').addEventListener('input', updateFindSuggest);
+$('ff-point').addEventListener('input', () => {
+  dropPointPhone();
+  updateFindSuggest();
+});
+// Не на каждую букву: «Ряд 5» может оказаться началом названия другой точки.
+$('ff-point').addEventListener('change', e => applyPointDefaults(e.target.value));
+$('ff-place').addEventListener('change', () => { findForm.touchedPlace = true; });
+$('ff-name-suggest').addEventListener('click', e => {
+  const b = e.target.closest('[data-value]');
+  if (!b) return;
+  $('ff-name').value = b.dataset.value;
+  updateFindSuggest();
+});
+$('ff-point-suggest').addEventListener('click', e => {
+  const b = e.target.closest('[data-value]');
+  if (b) pickPoint(b.dataset.value);
+});
+
+const FIND_NEXT_FIELD = { 'ff-name': 'ff-price', 'ff-point': 'ff-phone' };
+$('v-findform').addEventListener('keydown', e => {
+  const next = FIND_NEXT_FIELD[e.target.id];
+  if (e.key !== 'Enter' || !next) return;
+  e.preventDefault();
+  $(next).focus();
+});
+
+$('ff-place-add').onclick = () => {
+  $('ff-place-add').hidden = true;
+  $('ff-place-new').hidden = false;
+  $('ff-place-name').value = '';
+  $('ff-place-name').focus();
+};
+
+$('ff-place-save').onclick = async () => {
+  const name = $('ff-place-name').value.trim();
+  if (!name) { $('ff-place-name').focus(); return; }
+  const known = findForm.bazaars.find(b => b.name.toLowerCase() === name.toLowerCase());
+  if (!known) {
+    try {
+      await addBazaar(name);
+    } catch (err) {
+      // Такой базар есть в архиве: для этой записи он всё равно подходит.
+      if (!(err instanceof NameTakenError)) throw err;
+    }
+    findForm.bazaars = (await db.bazaars.toArray()).filter(b => b.active);
+  }
+  renderFindPlaces(known ? known.name : name);
+  findForm.touchedPlace = true;
+  $('ff-place-new').hidden = true;
+  $('ff-place-add').hidden = false;
+};
+
+async function submitFind() {
+  if (findForm.saving) return;
+  const name = $('ff-name').value.trim();
+  const supplierName = $('ff-point').value.trim();
+  const priceText = $('ff-price').value.trim();
+  const price = priceText ? parseMoney(priceText) : null;
+  if (!name) { toast('Укажите товар.'); $('ff-name').focus(); return; }
+  if (priceText && !price) { toast('Цена — это число, например 1250 или 1250,50.'); $('ff-price').focus(); return; }
+  if (!supplierName) { toast('Укажите точку: продавца, ряд или контейнер.'); $('ff-point').focus(); return; }
+  const data = {
+    name,
+    price,
+    unit: price ? $('ff-unit').value : '',
+    supplierName,
+    phone: $('ff-phone').value.trim(),
+    place: radioVal('ffplace') || '',
+    comment: $('ff-comment').value.trim(),
+  };
+  const { edit } = findForm;
+  findForm.saving = true;
+  $('ff-save').disabled = true;
+  try {
+    await Promise.all(findForm.jobs);
+    const blobs = findForm.shots.filter(p => !p.id).map(p => p.blob);
+    await saveFind(edit ? edit.id : null, data, blobs, findForm.removed);
+  } catch (err) {
+    console.error(err);
+    toast('Запись не сохранилась. Попробуйте ещё раз.');
+    return;
+  } finally {
+    findForm.saving = false;
+    $('ff-save').disabled = false;
+  }
+  findForm.changed = false;
+  if (!edit) base.last = { supplierName, place: data.place };
+  await goBack();
+  toast(edit ? 'Изменения сохранены' : 'Записано в базу');
+}
+
+$('ff-save').onclick = submitFind;
 
 /* Погашение долга: из карточки закупки или со страницы поставщика сразу за несколько */
 
@@ -2453,7 +2825,7 @@ async function showMore() {
 }
 
 async function renderMore() {
-  const [userName, org, lastBackupAt, suppliers, bazaars, purchases, debts, photoSize, closedCount, version] = await Promise.all([
+  const [userName, org, lastBackupAt, suppliers, bazaars, purchases, debts, photoSize, closedCount, version, findPoints] = await Promise.all([
     getSetting('userName'),
     getSetting('org'),
     getSetting('lastBackupAt'),
@@ -2461,9 +2833,10 @@ async function renderMore() {
     db.bazaars.toArray(),
     db.purchases.where('status').equals('active').toArray(),
     getDebts(),
-    db.photos.toArray().then(list => list.reduce((sum, p) => sum + p.blob.size, 0)),
+    Promise.all([db.photos.toArray(), db.findPhotos.toArray()]).then(lists => lists.flat().reduce((sum, p) => sum + p.blob.size, 0)),
     db.periods.where('status').equals('closed').count(),
     installedVersion(),
+    db.finds.orderBy('supplierId').keys(),
   ]);
   const byName = (a, b) => a.name.localeCompare(b.name, 'ru');
   const bought = new Map();
@@ -2475,6 +2848,8 @@ async function renderMore() {
   });
   const owed = new Map();
   debts.forEach(d => owed.set(d.supplierId, (owed.get(d.supplierId) || 0) + d.left));
+  const inBase = new Map();
+  findPoints.forEach(id => inBase.set(id, (inBase.get(id) || 0) + 1));
   $('s-name').value = userName || '';
   $('s-org').value = org || '';
   $('s-sup-n').textContent = suppliers.length;
@@ -2488,9 +2863,9 @@ async function renderMore() {
     ? suppliers.sort(byName).map(s => {
       const own = bought.get(s.id) || { count: 0, sum: 0 };
       const debt = owed.get(s.id) || 0;
-      return `<button class="item plain" type="button" data-open="supplier:${s.id}"><span class="t">${esc(s.name)}${s.archived ? '<span class="tag warn">архив</span>' : ''}${debt ? `<span class="tag warn">долг ${money(debt)}</span>` : ''}</span><span class="s tnum">${own.count} закуп. · ${money(own.sum)}</span></button>`;
+      return `<button class="item plain" type="button" data-open="supplier:${s.id}"><span class="t">${esc(s.name)}${s.archived ? '<span class="tag warn">архив</span>' : ''}${debt ? `<span class="tag warn">долг ${money(debt)}</span>` : ''}</span><span class="s tnum">${own.count} закуп. · ${money(own.sum)}${inBase.has(s.id) ? ` · в базе ${inBase.get(s.id)}` : ''}</span></button>`;
     }).join('')
-    : '<div class="empty">Появятся после первой закупки.</div>';
+    : '<div class="empty">Появятся после первой закупки или записи в базу.</div>';
 }
 
 $('s-backup').onclick = e => runBackup(e.currentTarget, showMore);
@@ -2516,7 +2891,7 @@ $('s-restore').addEventListener('change', async e => {
     toast(err instanceof BackupError ? err.message : 'Не удалось прочитать файл бэкапа.');
     return;
   }
-  const [periods, purchases, photos] = await Promise.all([db.periods.count(), db.purchases.count(), db.photos.count()]);
+  const [periods, purchases, photos, finds] = await Promise.all([db.periods.count(), db.purchases.count(), db.photos.count(), db.finds.count()]);
   const row = (label, inFile, now) => sumRow(label, `в копии ${inFile}, сейчас ${now}`);
   const { tables } = backup;
   restore.backup = backup;
@@ -2524,8 +2899,9 @@ $('s-restore').addEventListener('change', async e => {
     `<div><span>Копия от</span><span class="v">${dFull(backup.exportedAt)}, ${esc(backup.exportedAt.slice(11, 16))}</span></div>` +
     row('Периоды', tables.periods.length, periods) +
     row('Закупки', tables.purchases.length, purchases) +
-    row('Фото', tables.photos.length, photos);
-  $('rs-backup').hidden = !purchases;
+    row('Фото', tables.photos.length, photos) +
+    row('База товаров', tables.finds.length, finds);
+  $('rs-backup').hidden = !purchases && !finds;
   $('rs-backup').textContent = 'Сначала сохранить текущие данные';
   resetRestoreConfirm();
   show('restore');
@@ -2691,6 +3067,7 @@ $('w-do').onclick = async () => {
     wiping = false;
   }
   form.lastSaved = null;
+  base.last = null;
   await showHome();
   toast('Все записи удалены');
 };
