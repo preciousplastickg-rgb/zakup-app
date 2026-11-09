@@ -605,7 +605,6 @@ const form = {
   supplierShots: [],  // [{ blob, url }]
   knownUrls: [],      // прошлые снимки выбранного поставщика
   photoJobs: [],
-  noDocArmedAt: 0,
   saving: false,
 };
 
@@ -698,7 +697,7 @@ function fillForm({ editing, no, balance, bazaars, suppliers, history, place, ty
   form.session = {};
   form.photoJobs = [];
   clearPhotos();
-  resetNoDocConfirm();
+  $('f-save').textContent = editing ? 'Сохранить изменения' : 'Сохранить закупку';
 
   $('n-title').textContent = editing ? 'Правка закупки' : 'Новая закупка';
   $('n-no').textContent = '№' + pad3(no);
@@ -943,10 +942,8 @@ function applySupplierDefaults(name) {
   const place = (last && last.place) || known.place;
   if (place && !form.touched.place) renderPlaces(place);
   if (!last || form.editing) return;
-  const doc = radioVal('doc');
   if (!form.touched.doc) setRadio('doc', last.docType);
   if (!form.touched.pay && last.payment !== 'debt') setRadio('pay', last.payment);
-  if (radioVal('doc') !== doc) resetNoDocConfirm();
   applyPayment();
 }
 
@@ -1027,27 +1024,6 @@ $('f-place-save').onclick = async () => {
   $('f-place-add').hidden = false;
 };
 
-// Подстановка срабатывает при уходе из поля, то есть уже во время нажатия на «Сохранить».
-// Если в этот момент перезаписать кнопку, WebKit отменяет клик, поэтому лишних записей нет.
-function resetNoDocConfirm() {
-  form.noDocArmedAt = 0;
-  const button = $('f-save');
-  const label = form.editing ? 'Сохранить изменения' : 'Сохранить закупку';
-  if (button.textContent !== label) button.textContent = label;
-  if (button.className !== 'btn primary full') button.className = 'btn primary full';
-  if ($('f-warn').innerHTML) $('f-warn').innerHTML = '';
-}
-
-function armNoDocConfirm() {
-  form.noDocArmedAt = Date.now();
-  $('f-warn').innerHTML = '<div class="note warn"><span>Закупка без документа пойдёт в отчёт отдельной строкой. Бухгалтерия может не принять её в расходы.</span></div>';
-  $('f-save').textContent = 'Сохранить без документа';
-  $('f-save').className = 'btn warnb full';
-  $('f-warn').scrollIntoView({ block: 'center', behavior: 'smooth' });
-}
-
-$('f-doc').addEventListener('change', resetNoDocConfirm);
-
 async function submitPurchase() {
   if (form.saving) return;
   const goodsName = $('f-name').value.trim();
@@ -1079,8 +1055,6 @@ async function submitPurchase() {
     $('f-date').focus();
     return;
   }
-  if (docType === 'none' && !(form.editing && form.editing.docType === 'none') && !pressedTwice(form.noDocArmedAt, armNoDocConfirm)) return;
-
   const data = {
     type,
     goodsName,

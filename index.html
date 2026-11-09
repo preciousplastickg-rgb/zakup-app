@@ -67,7 +67,7 @@ h1,h2,h3{font-family:var(--f-display);margin:0;text-wrap:balance;letter-spacing:
 .stack{display:flex;flex-direction:column;gap:12px}
 .row{display:flex;align-items:center;gap:10px}
 .spacer{flex:1}
-#ua-note:empty,#p-over:empty,#a-note:empty,#f-photo-list:empty,#ar-note:empty,#q-list:empty,#h-notes:empty,#f-over:empty,#f-warn:empty,#f-goods-list:empty,#i-notes:empty,#r-notes:empty,#cl-notes:empty,#cl-left:empty,#r-reopen:empty{display:none}
+#ua-note:empty,#p-over:empty,#a-note:empty,#f-photo-list:empty,#ar-note:empty,#q-list:empty,#h-notes:empty,#f-over:empty,#f-goods-list:empty,#i-notes:empty,#r-notes:empty,#cl-notes:empty,#cl-left:empty,#r-reopen:empty{display:none}
 .struck{text-decoration:line-through}
 
 /* top bar */
@@ -381,7 +381,6 @@ tr[data-open]{cursor:pointer}
     <input class="file-input" type="file" id="f-photo-lib" accept="image/*" multiple tabindex="-1" aria-label="Фото чека из галереи"></div>
   <div class="field"><label class="label" for="f-comment">Комментарий</label>
     <textarea class="input" id="f-comment" placeholder="Необязательно"></textarea></div>
-  <div id="f-warn" class="stack"></div>
   <div class="sticky-save"><div class="inner"><button class="btn primary full" id="f-save" type="button">Сохранить закупку</button></div></div>
 </section>
 
