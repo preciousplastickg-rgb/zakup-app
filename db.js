@@ -486,10 +486,27 @@ function auditOf(purchaseIds, periodIds) {
   return e => (e.entity === 'purchase' && purchases.has(e.entityId)) || (e.entity === 'period' && periods.has(e.entityId));
 }
 
+// Закупка в архивном файле узнаётся по году, номеру и времени: id при загрузке меняются.
+const purchaseSrc = p => `${p.year}-${p.no}-${p.dt}`;
+
+// Пока закупка в приложении, база показывает её сама. Уходя в архив, купленный товар остаётся в базе
+// обычной записью: по позиции с ценой за единицу, а без позиций — одной записью с суммой в комментарии.
+function boughtFinds(p) {
+  const common = { supplierId: p.supplierId, place: p.place, at: p.dt, src: purchaseSrc(p) };
+  const label = `Куплено: №${String(p.no).padStart(3, '0')} от ${p.dt.slice(0, 10).split('-').reverse().join('.')}`;
+  if (!p.items.length) return [{ ...common, name: p.goodsName, price: null, unit: '', comment: `${label} на ${money(p.amount)} сом` }];
+  return p.items.map(i => ({
+    ...common, name: i.name, price: i.price, unit: i.unit, comment: `${label}, ${String(i.qty).replace('.', ',')} ${i.unit} на ${money(i.sum)} сом`,
+  }));
+}
+
 // Закрытые периоды уходят в архивный файл. Счётчики не трогаем: номера не должны повториться.
 function removeArchivedPeriods(periodIds, label) {
-  return db.transaction('rw', [db.periods, db.advances, db.purchases, db.photos, db.returns, db.repayments, db.auditLog], async () => {
-    const purchaseIds = await db.purchases.where('periodId').anyOf(periodIds).primaryKeys();
+  return db.transaction('rw', [db.periods, db.advances, db.purchases, db.photos, db.returns, db.repayments, db.auditLog, db.finds], async () => {
+    const purchases = await db.purchases.where('periodId').anyOf(periodIds).toArray();
+    const purchaseIds = purchases.map(p => p.id);
+    const goods = purchases.filter(p => p.status === 'active' && (p.type || 'goods') === 'goods');
+    await db.finds.bulkAdd(goods.flatMap(boughtFinds));
     await db.photos.where('purchaseId').anyOf(purchaseIds).delete();
     await db.auditLog.filter(auditOf(purchaseIds, periodIds)).delete();
     await db.purchases.where('periodId').anyOf(periodIds).delete();
@@ -514,8 +531,13 @@ async function countNumberOverlaps(purchases) {
 
 // Архив добавляется к текущим данным с новыми id, поставщики сопоставляются по имени.
 function mergeArchive({ tables }, label) {
-  return db.transaction('rw', [db.periods, db.advances, db.purchases, db.photos, db.suppliers, db.returns, db.repayments, db.counters, db.auditLog], async () => {
+  return db.transaction('rw', [db.periods, db.advances, db.purchases, db.photos, db.suppliers, db.returns, db.repayments, db.counters, db.auditLog, db.finds, db.findPhotos], async () => {
     const stripId = ({ id, ...record }) => record;
+    // Закупки возвращаются и снова видны в базе сами: записи, оставленные за них при архивации, больше не нужны.
+    const returning = new Set(tables.purchases.map(purchaseSrc));
+    const stale = await db.finds.filter(f => !!f.src && returning.has(f.src)).primaryKeys();
+    await db.findPhotos.where('findId').anyOf(stale).delete();
+    await db.finds.bulkDelete(stale);
     const periodIds = new Map();
     for (const period of tables.periods) {
       const same = await db.periods.where('number').equals(period.number).filter(p => p.opened === period.opened && p.closed === period.closed).first();

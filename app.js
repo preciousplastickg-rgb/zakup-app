@@ -1859,70 +1859,82 @@ async function openSupplier(id) {
   show('supplier', () => openSupplier(id));
 }
 
-/* База: что где продаётся. Запись — один товар у одной точки, точка — из общего списка поставщиков. */
+/* База: что где продаётся. Запись — один товар у одной точки, точка — из общего списка поставщиков.
+   Всё купленное попадает сюда само, из закупок. */
 
-const base = { finds: [], purchases: [], purchasesAt: -1, last: null };
+const base = { entries: [], last: null };
 const BASE_LIMIT = 100;
+const BOUGHT_TAG = '<span class="tag good">куплено</span>';
 
 // На странице поставщика точка не повторяется: там у строки только базар.
 function renderFindRow(f) {
   const where = [f.supplierName, f.place].filter(Boolean).map(esc).join(' · ');
-  const shot = f.shot ? '<span class="tag adv">фото</span>' : '';
+  const tags = (f.src ? BOUGHT_TAG : '') + (f.shot ? '<span class="tag adv">фото</span>' : '');
   const price = f.price ? `${money(f.price)}${f.unit ? `<small>за ${esc(f.unit)}</small>` : ''}` : '';
-  return `<button class="item" type="button" data-open="find:${f.id}"><span class="no">${dShort(f.at)}</span><span class="body"><span class="t">${esc(f.name)}</span><span class="s">${shot}${shot && where ? ' ' : ''}${where}</span></span><span class="a">${price}</span></button>`;
+  return `<button class="item" type="button" data-open="find:${f.id}"><span class="no">${dShort(f.at)}</span><span class="body"><span class="t">${esc(f.name)}</span><span class="s">${tags}${tags && where ? ' ' : ''}${where}</span></span><span class="a">${price}</span></button>`;
 }
 
-// Ищется так же, как закупка: по словам, а строка из цифр — по цене или дате.
+// Купленный товар ведёт в карточку своей закупки.
+function renderBoughtRow(b) {
+  const where = [b.supplierName, b.place].filter(Boolean).map(esc).join(' · ');
+  const price = b.total === undefined ? `${money(b.price)}<small>за ${esc(b.unit)}</small>` : `${money(b.total)}<small>всего</small>`;
+  return `<button class="item" type="button" data-open="card:${b.purchaseId}"><span class="no">№${pad3(b.no)}<br>${dShort(b.at)}</span><span class="body"><span class="t">${esc(b.name)}</span><span class="s">${BOUGHT_TAG} ${where}</span></span><span class="a">${price}</span></button>`;
+}
+
+const renderBaseRow = e => (e.find ? renderFindRow(e.find) : renderBoughtRow(e.bought));
+
+// Ищется так же, как закупка: по словам, а строка из цифр — по цене, дате или номеру.
 function findEntry(f) {
   const amounts = f.price ? [compactMoney(f.price)] : [];
   const words = [f.name, f.supplierName, f.phone, f.place, f.comment, f.unit, dFull(f.at), ...amounts];
-  return { find: f, amounts, date: dFull(f.at), no: '', text: foldText(words.join(' ')) };
+  return { find: f, at: f.at, amounts, date: dFull(f.at), no: '', text: foldText(words.join(' ')) };
+}
+
+// Купленный товар в базе не хранится, а берётся из закупки: правка, сторно и удаление видны сразу.
+// Строка на позицию с ценой за единицу, а пока позиций нет — на закупку с её суммой.
+function boughtEntries(p, supplier) {
+  const common = { purchaseId: p.id, no: p.no, at: p.dt, supplierName: supplier.name, phone: supplier.phone, place: p.place };
+  const rows = p.items.length
+    ? p.items.map(i => ({ ...common, name: i.name, price: i.price, unit: i.unit }))
+    : [{ ...common, name: p.goodsName, total: p.amount }];
+  return rows.map(b => {
+    // Сумма позиции не ищется: в базе важна цена за единицу, а «1250» не должно находить 11 250.
+    const amounts = [b.price, b.total].filter(x => x !== undefined).map(compactMoney);
+    const words = [b.name, p.goodsName, b.supplierName, b.phone, b.place, p.comment, b.unit, dFull(p.dt), ...amounts];
+    return { bought: b, at: p.dt, amounts, date: dFull(p.dt), no: pad3(p.no), text: foldText(words.join(' ')) };
+  });
 }
 
 async function renderBase() {
-  const [finds, suppliers, shotKeys] = await Promise.all([
-    db.finds.orderBy('at').reverse().toArray(),
+  const [finds, suppliers, shotKeys, purchases] = await Promise.all([
+    db.finds.toCollection().reverse().toArray(),
     db.suppliers.toArray(),
     db.findPhotos.orderBy('findId').keys(),
+    getRecentPurchases(),
   ]);
   const byId = new Map(suppliers.map(s => [s.id, s]));
   const withShots = new Set(shotKeys);
-  base.finds = finds.map(f => {
-    const point = byId.get(f.supplierId) || {};
-    return findEntry({ ...f, supplierName: point.name || '', phone: point.phone || '', shot: withShots.has(f.id) });
-  });
-  $('bs-count').textContent = finds.length ? countLabel(finds.length, 'запись', 'записи', 'записей') : '';
-  await renderBaseList();
+  base.entries = [
+    ...finds.map(f => {
+      const point = byId.get(f.supplierId) || {};
+      return findEntry({ ...f, supplierName: point.name || '', phone: point.phone || '', shot: withShots.has(f.id) });
+    }),
+    // Услуга — не товар на базаре.
+    ...purchases.filter(p => typeOf(p) === 'goods').flatMap(p => boughtEntries(p, byId.get(p.supplierId))),
+  ].sort((a, b) => b.at.localeCompare(a.at));   // при равном времени новые записи раньше: оба списка уже от новых к старым
+  $('bs-count').textContent = base.entries.length ? countLabel(base.entries.length, 'запись', 'записи', 'записей') : '';
+  renderBaseList();
 }
 
-// Закупки нужны только поиску: читаются при первом запросе и заново после любого изменения данных.
-async function basePurchases() {
-  if (base.purchasesAt !== dataVersion) {
-    const version = dataVersion;
-    const [purchases, suppliers] = await Promise.all([getRecentPurchases(), db.suppliers.toArray()]);
-    const byId = new Map(suppliers.map(s => [s.id, s]));
-    base.purchases = purchases.map(p => searchEntry(p, byId.get(p.supplierId)));
-    base.purchasesAt = version;
-  }
-  return base.purchases;
-}
-
-async function renderBaseList() {
+function renderBaseList() {
   const query = $('bs-q').value;
-  const searching = !!query.trim();
-  const found = base.finds.filter(e => entryMatches(e, query));
-  const bought = searching ? (await basePurchases()).filter(e => entryMatches(e, query)) : [];
-  // Пока читались закупки, запрос уже изменился: нарисует следующий вызов.
-  if ($('bs-q').value !== query) return;
-  $('bs-hint').textContent = searching
-    ? `В базе: ${found.length}${bought.length ? ` · покупали: ${bought.length}` : ''}`
+  const found = base.entries.filter(e => entryMatches(e, query));
+  $('bs-hint').textContent = query.trim()
+    ? `Найдено: ${found.length}`
     : (found.length > BASE_LIMIT ? `Показаны последние ${BASE_LIMIT}, остальные найдутся поиском.` : '');
   $('bs-list').innerHTML = found.length
-    ? found.slice(0, BASE_LIMIT).map(e => renderFindRow(e.find)).join('')
-    : `<div class="empty">${base.finds.length ? 'В базе такого нет.' : 'База пока пуста. Запишите товар, который увидели на базаре: что, у какой точки и почём.'}</div>`;
-  $('bs-bought').innerHTML = bought.length
-    ? `<div class="section-h"><h3>Покупали</h3><span class="muted tnum">${bought.length}</span></div><div class="list">${bought.slice(0, BASE_LIMIT).map(e => renderOperation({ kind: 'purchase', x: e.purchase })).join('')}</div>`
-    : '';
+    ? found.slice(0, BASE_LIMIT).map(renderBaseRow).join('')
+    : `<div class="empty">${base.entries.length ? 'В базе такого нет.' : 'База пока пуста. Сюда попадает всё купленное, а то, что увидели на базаре, можно записать кнопкой выше.'}</div>`;
 }
 
 async function showBase() {
@@ -1950,7 +1962,7 @@ async function openFind(id) {
     (point ? linkRow('Точка', esc(point.name), `supplier:${point.id}`) : '') +
     (point && point.phone ? kvRow('Телефон', telLink(point.phone)) : '') +
     (x.place ? kvRow('Базар', esc(x.place)) : '') +
-    kvRow('Записано', `<span class="tnum">${dFull(x.at)}</span>`) +
+    kvRow(x.src ? 'Куплено' : 'Записано', `<span class="tnum">${dFull(x.at)}</span>`) +
     (x.changed ? kvRow('Изменено', `<span class="tnum">${dFull(x.changed)}</span>`) : '') +
     (x.comment ? kvRow('Комментарий', esc(x.comment)) : '') +
     '</dl>' +
