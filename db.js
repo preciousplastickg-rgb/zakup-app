@@ -68,6 +68,10 @@ db.version(5).stores({ purchases: '++id, &[periodId+year+no], periodId, dt, supp
 // в остаток, отчёты и архив она не входит. Точка — запись в общем списке поставщиков.
 db.version(6).stores({ finds: '++id, supplierId, at', findPhotos: '++id, findId' });
 
+// Версия 7: снимки поставщика, которые остаются у него, когда их закупка уходит из приложения
+// (удаление закрытых периодов, архив, удаление всех записей). Пока закупка в приложении, снимок лежит в photos.
+db.version(7).stores({ supplierPhotos: '++id, supplierId' });
+
 db.on('populate', tx => {
   seedBazaars(tx);
   tx.table('settings').add({ key: 'org', value: 'Азия Сталь' });
@@ -128,8 +132,15 @@ const BACKUP_MAX_PURCHASES = 20;
 
 const getOpenPeriod = () => db.periods.where('status').equals('open').first();
 
+// Новые периоды первыми: по дате открытия, а не по id — архив возвращает старые периоды с новыми id.
+// В один день открытый период новее закрытого.
+const byRecent = (a, b) => (b.opened || '').localeCompare(a.opened || '') || (b.closed || '9999').localeCompare(a.closed || '9999') || b.id - a.id;
+
 // Открытый период, а если его нет — последний закрытый: главная показывает его итог.
-const getCurrentPeriod = async () => (await getOpenPeriod()) || db.periods.toCollection().last();
+async function getCurrentPeriod() {
+  const open = await getOpenPeriod();
+  return open || (await db.periods.toArray()).sort(byRecent)[0];
+}
 
 // Что куплено: позиции точнее наименования из формы, поэтому в списке и отчётах они важнее.
 const purchaseTitle = p => (p.items.length ? p.items.map(i => i.name).join(', ') : p.goodsName);
@@ -138,6 +149,25 @@ const purchaseTitle = p => (p.items.length ? p.items.map(i => i.name).join(', ')
 // Сторно обычно означает ошибку, поэтому оно сюда не входит.
 // Фильтр после чтения, а не в запросе: Dexie с filter() идёт курсором по одной записи, это втрое медленнее.
 const getRecentPurchases = async () => (await db.purchases.toCollection().reverse().toArray()).filter(p => p.status === 'active');
+
+// Подсказки помнят и закупки, которых в приложении уже нет: от каждой в базе осталась запись с src
+// (по строке на позицию). Из них собирается прежняя закупка: наименование, позиции с ценой, поставщик,
+// базар, документ и оплата. У записей, оставшихся до версии 7, нет типа, документа и оплаты: это товар, остальное не известно.
+async function getHintHistory() {
+  const [purchases, finds] = await Promise.all([getRecentPurchases(), db.finds.toArray()]);
+  const past = new Map();
+  for (const f of finds) {
+    if (!f.src) continue;
+    if (!past.has(f.src)) {
+      past.set(f.src, {
+        supplierId: f.supplierId, type: f.type || 'goods', goodsName: f.goodsName || f.name, place: f.place,
+        docType: f.doc, payment: f.pay, dt: f.at, items: [],
+      });
+    }
+    if (f.price) past.get(f.src).items.push({ name: f.name, price: f.price, unit: f.unit || 'шт' });
+  }
+  return [...purchases, ...past.values()].sort((a, b) => b.dt.localeCompare(a.dt));
+}
 
 async function getSetting(key) {
   const row = await db.settings.get(key);
@@ -378,14 +408,23 @@ function saveBazaar(id, changes) {
   });
 }
 
-// Фото сжимаются до вызова: внутри транзакции нельзя ждать ничего, кроме самой базы.
-// Снимки поставщика лежат в его закупках, новые первыми.
+// Снимки поставщика, новые первыми: в его закупках и оставшиеся от закупок, которых в приложении уже нет.
+// { blob, at, purchase } — purchase есть только у снимка из закупки в приложении.
 async function getSupplierPhotos(supplierId) {
   const purchases = await db.purchases.where('supplierId').equals(supplierId).toArray();
   const byId = new Map(purchases.map(p => [p.id, p]));
-  const photos = await db.photos.where('purchaseId').anyOf([...byId.keys()]).filter(p => p.kind === 'supplier').toArray();
-  return photos.sort((a, b) => b.id - a.id).map(photo => ({ ...photo, purchase: byId.get(photo.purchaseId) }));
+  const [photos, kept] = await Promise.all([
+    db.photos.where('purchaseId').anyOf([...byId.keys()]).filter(p => p.kind === 'supplier').toArray(),
+    db.supplierPhotos.where('supplierId').equals(supplierId).toArray(),
+  ]);
+  const shots = [
+    ...photos.map(({ id, blob, purchaseId }) => ({ id, blob, at: byId.get(purchaseId).dt, purchase: byId.get(purchaseId) })),
+    ...kept.map(({ id, blob, at }) => ({ id, blob, at })),
+  ];
+  return shots.sort((a, b) => b.at.localeCompare(a.at) || b.id - a.id);
 }
+
+// Фото сжимаются до вызова: внутри транзакции нельзя ждать ничего, кроме самой базы.
 
 function addPhotos(purchaseId, kind, blobs) {
   return db.transaction('rw', db.purchases, db.periods, db.photos, db.auditLog, async () => {
@@ -489,24 +528,42 @@ function auditOf(purchaseIds, periodIds) {
 // Закупка в архивном файле узнаётся по году, номеру и времени: id при загрузке меняются.
 const purchaseSrc = p => `${p.year}-${p.no}-${p.dt}`;
 
-// Пока закупка в приложении, база показывает её сама. Уходя в архив, купленный товар остаётся в базе
+// Пока закупка в приложении, база показывает её сама. Уходя из приложения, купленный товар или услуга остаётся в базе
 // обычной записью: по позиции с ценой за единицу, а без позиций — одной записью с суммой в комментарии.
+// type, doc, pay и goodsName нужны подсказкам формы закупки: по ним она помнит то, чего в приложении уже нет.
 function boughtFinds(p) {
-  const common = { supplierId: p.supplierId, place: p.place, at: p.dt, src: purchaseSrc(p) };
-  const label = `Куплено: №${String(p.no).padStart(3, '0')} от ${p.dt.slice(0, 10).split('-').reverse().join('.')}`;
+  const type = p.type || 'goods';
+  const common = { supplierId: p.supplierId, place: p.place, at: p.dt, src: purchaseSrc(p), type, goodsName: p.goodsName, doc: p.docType, pay: p.payment };
+  const label = `${type === 'service' ? 'Услуга' : 'Куплено'}: №${String(p.no).padStart(3, '0')} от ${p.dt.slice(0, 10).split('-').reverse().join('.')}`;
   if (!p.items.length) return [{ ...common, name: p.goodsName, price: null, unit: '', comment: `${label} на ${money(p.amount)} сом` }];
   return p.items.map(i => ({
     ...common, name: i.name, price: i.price, unit: i.unit, comment: `${label}, ${String(i.qty).replace('.', ',')} ${i.unit} на ${money(i.sum)} сом`,
   }));
 }
 
-// Закрытые периоды уходят в архивный файл. Счётчики не трогаем: номера не должны повториться.
-function removeArchivedPeriods(periodIds, label) {
-  return db.transaction('rw', [db.periods, db.advances, db.purchases, db.photos, db.returns, db.repayments, db.auditLog, db.finds], async () => {
+// Закупки уходят из приложения, а справка о них остаётся: купленное — в базе, снимки — у поставщика.
+// Сторно обычно означает ошибку, поэтому в базу оно не идёт, а снимок поставщика остаётся и от него: это всё тот же поставщик.
+// Вызывается внутри транзакции с finds, photos и supplierPhotos, до удаления закупок.
+async function keepBought(purchases) {
+  await db.finds.bulkAdd(purchases.filter(p => p.status === 'active').flatMap(boughtFinds));
+  const byId = new Map(purchases.map(p => [p.id, p]));
+  const shots = await db.photos.where('purchaseId').anyOf([...byId.keys()]).filter(photo => photo.kind === 'supplier').toArray();
+  await db.supplierPhotos.bulkAdd(shots.map(({ blob, purchaseId }) => {
+    const p = byId.get(purchaseId);
+    return { supplierId: p.supplierId, blob, at: p.dt, src: purchaseSrc(p) };
+  }));
+}
+
+// Закрытые периоды уходят из приложения: в архивный файл или насовсем. Поставщики, базары, база и подсказки остаются.
+// Счётчики не трогаем: номера не должны повториться.
+function removeClosedPeriods(periodIds, { label, archived }) {
+  const tables = [db.periods, db.advances, db.purchases, db.photos, db.returns, db.repayments, db.auditLog, db.finds, db.supplierPhotos];
+  return db.transaction('rw', tables, async () => {
+    const periods = await db.periods.bulkGet(periodIds);
+    if (periods.some(p => !p || p.status !== 'closed')) throw new Error('Убрать можно только закрытый период');
     const purchases = await db.purchases.where('periodId').anyOf(periodIds).toArray();
     const purchaseIds = purchases.map(p => p.id);
-    const goods = purchases.filter(p => p.status === 'active' && (p.type || 'goods') === 'goods');
-    await db.finds.bulkAdd(goods.flatMap(boughtFinds));
+    await keepBought(purchases);
     await db.photos.where('purchaseId').anyOf(purchaseIds).delete();
     await db.auditLog.filter(auditOf(purchaseIds, periodIds)).delete();
     await db.purchases.where('periodId').anyOf(periodIds).delete();
@@ -514,7 +571,9 @@ function removeArchivedPeriods(periodIds, label) {
     await db.returns.where('periodId').anyOf(periodIds).delete();
     await db.repayments.where('periodId').anyOf(periodIds).delete();
     await db.periods.bulkDelete(periodIds);
-    await db.auditLog.add({ entity: 'archive', entityId: 0, field: 'toArchive', before: null, after: label, at: nowLocal() });
+    await db.auditLog.add(archived
+      ? { entity: 'archive', entityId: 0, field: 'toArchive', before: null, after: label, at: nowLocal() }
+      : { entity: 'periods', entityId: 0, field: 'removed', before: null, after: label, at: nowLocal() });
   });
 }
 
@@ -531,13 +590,16 @@ async function countNumberOverlaps(purchases) {
 
 // Архив добавляется к текущим данным с новыми id, поставщики сопоставляются по имени.
 function mergeArchive({ tables }, label) {
-  return db.transaction('rw', [db.periods, db.advances, db.purchases, db.photos, db.suppliers, db.returns, db.repayments, db.counters, db.auditLog, db.finds, db.findPhotos], async () => {
+  const tableList = [db.periods, db.advances, db.purchases, db.photos, db.suppliers, db.returns, db.repayments, db.counters, db.auditLog, db.finds, db.findPhotos, db.supplierPhotos];
+  return db.transaction('rw', tableList, async () => {
     const stripId = ({ id, ...record }) => record;
-    // Закупки возвращаются и снова видны в базе сами: записи, оставленные за них при архивации, больше не нужны.
+    // Закупки возвращаются со своими фото и снова видны в базе сами: записи и снимки поставщика,
+    // оставленные за них при архивации, больше не нужны.
     const returning = new Set(tables.purchases.map(purchaseSrc));
     const stale = await db.finds.filter(f => !!f.src && returning.has(f.src)).primaryKeys();
     await db.findPhotos.where('findId').anyOf(stale).delete();
     await db.finds.bulkDelete(stale);
+    await db.supplierPhotos.filter(s => returning.has(s.src)).delete();
     const periodIds = new Map();
     for (const period of tables.periods) {
       const same = await db.periods.where('number').equals(period.number).filter(p => p.opened === period.opened && p.closed === period.closed).first();
@@ -573,15 +635,14 @@ function mergeArchive({ tables }, label) {
   });
 }
 
-// Чистый старт перед работой: всё учётное стирается, нумерация начинается заново.
-// ФИО, организация и базары остаются: это настройки, а не записи. База товаров тоже остаётся,
-// а с ней и её точки в списке поставщиков.
+// Удаляются только учётные записи: периоды, выдачи, закупки с фото чеков и товара, возвраты, погашения, журнал.
+// Нумерация начинается заново. Остаётся всё справочное: ФИО, организация, поставщики, базары, база товаров,
+// а купленное переходит в базу и в подсказки, как при удалении закрытых периодов.
 function wipeRecords() {
   const tables = [db.periods, db.advances, db.purchases, db.photos, db.returns, db.repayments, db.counters, db.auditLog];
-  return db.transaction('rw', [...tables, db.suppliers, db.finds, db.settings], async () => {
+  return db.transaction('rw', [...tables, db.finds, db.supplierPhotos, db.settings], async () => {
+    await keepBought(await db.purchases.toArray());
     await Promise.all(tables.map(table => table.clear()));
-    const points = new Set(await db.finds.orderBy('supplierId').keys());
-    await db.suppliers.filter(s => !points.has(s.id)).delete();
     await db.settings.delete('lastBackupAt');
   });
 }

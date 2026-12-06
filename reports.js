@@ -506,8 +506,9 @@ async function buildBackup() {
   await loadVendor('vendor/jszip.min.js');
   const zip = new JSZip();
   const tables = {};
+  const photoTables = ['photos', 'findPhotos', 'supplierPhotos'];
   for (const table of db.tables) {
-    if (table.name !== 'photos' && table.name !== 'findPhotos') tables[table.name] = await table.toArray();
+    if (!photoTables.includes(table.name)) tables[table.name] = await table.toArray();
   }
   const photoName = photoNamer(tables.purchases);
   tables.photos = [];
@@ -516,16 +517,20 @@ async function buildBackup() {
     zip.file(file, blob);
     tables.photos.push({ ...meta, file });
   });
-  // У записи базы нет номера, поэтому снимок называется по её id.
-  const findShots = new Map();
-  tables.findPhotos = [];
-  await db.findPhotos.each(({ blob, ...meta }) => {
-    const n = (findShots.get(meta.findId) || 0) + 1;
-    findShots.set(meta.findId, n);
-    const file = `photos/base-${meta.findId}_${n}.jpg`;
-    zip.file(file, blob);
-    tables.findPhotos.push({ ...meta, file });
-  });
+  // У записи базы и у поставщика нет номера закупки, поэтому снимок называется по их id.
+  const byOwner = async (table, prefix, owner) => {
+    const counts = new Map();
+    tables[table.name] = [];
+    await table.each(({ blob, ...meta }) => {
+      const n = (counts.get(meta[owner]) || 0) + 1;
+      counts.set(meta[owner], n);
+      const file = `photos/${prefix}-${meta[owner]}_${n}.jpg`;
+      zip.file(file, blob);
+      tables[table.name].push({ ...meta, file });
+    });
+  };
+  await byOwner(db.findPhotos, 'base', 'findId');
+  await byOwner(db.supplierPhotos, 'supplier', 'supplierId');
   zip.file('data.json', JSON.stringify({ schemaVersion: db.verno, exportedAt: nowLocal(), tables }, null, 1));
   // JPEG уже сжат, повторное сжатие только потратит заряд.
   const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE', mimeType: 'application/zip' });
@@ -544,15 +549,17 @@ async function readBackup(file) {
     tables.bazaars = BAZAARS.map((name, i) => ({ id: i + 1, name, active: true }));
   }
   if (tables && data.schemaVersion < 4 && Array.isArray(tables.periods)) migrateTablesV4(tables);
-  // До версии 6 базы товаров не было.
+  // До версии 6 базы товаров не было, до версии 7 — снимков, оставшихся у поставщика.
   if (tables && data.schemaVersion < 6) {
     tables.finds = [];
     tables.findPhotos = [];
   }
+  if (tables && data.schemaVersion < 7) tables.supplierPhotos = [];
   if (!tables || db.tables.some(table => !Array.isArray(tables[table.name]))) throw new BackupError('Файл бэкапа неполный.');
   const photos = await unzipPhotos(zip, tables.photos, 'В файле бэкапа не хватает фото.');
   const findPhotos = await unzipPhotos(zip, tables.findPhotos, 'В файле бэкапа не хватает фото.');
-  return { exportedAt: data.exportedAt, tables: { ...tables, photos, findPhotos } };
+  const supplierPhotos = await unzipPhotos(zip, tables.supplierPhotos, 'В файле бэкапа не хватает фото.');
+  return { exportedAt: data.exportedAt, tables: { ...tables, photos, findPhotos, supplierPhotos } };
 }
 
 /* Архив закрытых периодов: фото пережимаются, файл уходит с телефона через «Поделиться» */
@@ -591,7 +598,21 @@ async function closedPeriodsData() {
 
 async function buildArchive(onProgress) {
   await loadVendor('vendor/jszip.min.js');
-  const { periods, periodIds, purchases, purchaseIds, photos, size } = await closedPeriodsData();
+  // Всё читается одним снимком до долгого сжатия фото: в архив не должны попасть данные из разных моментов.
+  const scope = [db.periods, db.purchases, db.photos, db.advances, db.returns, db.repayments, db.suppliers, db.auditLog];
+  const data = await db.transaction('r', scope, async () => {
+    const closed = await closedPeriodsData();
+    const { periodIds, purchases, purchaseIds } = closed;
+    return {
+      ...closed,
+      advances: await db.advances.where('periodId').anyOf(periodIds).toArray(),
+      returns: await db.returns.where('periodId').anyOf(periodIds).toArray(),
+      repayments: await db.repayments.where('periodId').anyOf(periodIds).toArray(),
+      suppliers: await db.suppliers.where('id').anyOf(purchases.map(p => p.supplierId)).toArray(),
+      auditLog: await db.auditLog.filter(auditOf(purchaseIds, periodIds)).toArray(),
+    };
+  });
+  const { periods, periodIds, purchases, photos, size } = data;
   const zip = new JSZip();
   const photoName = photoNamer(purchases);
   const photoRows = [];
@@ -609,11 +630,11 @@ async function buildArchive(onProgress) {
     periods,
     purchases,
     photos: photoRows,
-    advances: await db.advances.where('periodId').anyOf(periodIds).toArray(),
-    returns: await db.returns.where('periodId').anyOf(periodIds).toArray(),
-    repayments: await db.repayments.where('periodId').anyOf(periodIds).toArray(),
-    suppliers: await db.suppliers.where('id').anyOf(purchases.map(p => p.supplierId)).toArray(),
-    auditLog: await db.auditLog.filter(auditOf(purchaseIds, periodIds)).toArray(),
+    advances: data.advances,
+    returns: data.returns,
+    repayments: data.repayments,
+    suppliers: data.suppliers,
+    auditLog: data.auditLog,
   };
   zip.file('data.json', JSON.stringify({ kind: 'archive', schemaVersion: db.verno, exportedAt: nowLocal(), tables }), { compression: 'DEFLATE' });
   const out = await zip.generateAsync({ type: 'blob', compression: 'STORE', mimeType: 'application/zip' });

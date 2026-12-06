@@ -67,7 +67,7 @@ h1,h2,h3{font-family:var(--f-display);margin:0;text-wrap:balance;letter-spacing:
 .stack{display:flex;flex-direction:column;gap:12px}
 .row{display:flex;align-items:center;gap:10px}
 .spacer{flex:1}
-#ua-note:empty,#p-over:empty,#a-note:empty,#f-photo-list:empty,#ar-note:empty,#q-list:empty,#h-notes:empty,#f-over:empty,#f-goods-list:empty,#ff-list:empty,#bs-hint:empty,#i-notes:empty,#r-notes:empty,#cl-notes:empty,#cl-left:empty,#r-reopen:empty{display:none}
+#ua-note:empty,#p-over:empty,#a-note:empty,#f-photo-list:empty,#ar-note:empty,#w-note:empty,#q-list:empty,#h-notes:empty,#f-over:empty,#f-goods-list:empty,#ff-list:empty,#bs-hint:empty,#i-notes:empty,#r-notes:empty,#cl-notes:empty,#cl-left:empty,#r-reopen:empty{display:none}
 .struck{text-decoration:line-through}
 
 /* top bar */
@@ -322,6 +322,7 @@ tr[data-open]{cursor:pointer}
   <div id="h-notes" class="stack"></div>
   <button class="btn full" id="b-search" type="button"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>Поиск закупок</button>
   <div class="section-h"><h3>Операции периода</h3><span class="muted tnum" id="h-count"></span></div>
+  <div class="note info" id="h-filter-note" hidden><span>Показаны только закупки без позиций. Выдачи, возвраты и закупки с позициями скрыты, они на месте.</span></div>
   <button class="linkbtn" type="button" id="h-filter" hidden></button>
   <div class="list" id="h-list"></div>
 </section>
@@ -334,6 +335,7 @@ tr[data-open]{cursor:pointer}
   <input class="input" id="bs-q" type="search" inputmode="search" enterkeyhint="search" placeholder="Товар, точка, базар или цена" aria-label="Поиск в базе" autocomplete="off" autocorrect="off" spellcheck="false">
   <div class="muted hint" id="bs-hint"></div>
   <div class="list" id="bs-list"></div>
+  <button class="btn full" type="button" id="bs-more" hidden></button>
 </section>
 
 <!-- FIND FORM -->
@@ -461,6 +463,7 @@ tr[data-open]{cursor:pointer}
   <input class="input" id="q-input" type="search" inputmode="search" enterkeyhint="search" placeholder="Товар, поставщик, дата или сумма" aria-label="Поиск закупок" autocomplete="off" autocorrect="off" spellcheck="false">
   <div class="muted hint" id="q-hint"></div>
   <div class="list" id="q-list"></div>
+  <button class="btn full" type="button" id="q-more" hidden></button>
 </section>
 
 <!-- ADVANCE -->
@@ -592,7 +595,7 @@ tr[data-open]{cursor:pointer}
   <input class="file-input" type="file" id="s-restore" accept=".zip,application/zip" tabindex="-1" aria-label="Файл бэкапа">
   <div class="section-h"><h3>Место на телефоне</h3></div>
   <p class="muted hint" id="s-usage"></p>
-  <button class="btn full" type="button" id="s-archive">Архивировать закрытые периоды</button>
+  <button class="btn full" type="button" id="s-archive">Удалить закрытые периоды</button>
   <label class="btn full" for="s-unarchive">Загрузить архив</label>
   <input class="file-input" type="file" id="s-unarchive" accept=".zip,application/zip" tabindex="-1" aria-label="Файл архива">
   <button class="btn full" type="button" id="s-log">Журнал изменений</button>
@@ -624,14 +627,15 @@ tr[data-open]{cursor:pointer}
   <button class="btn danger full" type="button" id="rs-do">Заменить все данные</button>
 </section>
 
-<!-- ARCHIVE -->
+<!-- CLOSED PERIODS: записи уходят из приложения, справочное остаётся -->
 <section id="v-archive" class="stack" hidden>
-  <div class="top"><button class="back" type="button" data-go="more">‹ Настройки</button><h2>Архив</h2></div>
-  <p class="muted hint">Закрытые периоды сжимаются в один файл. Сохраните его в «Файлы» или iCloud. После этого записи можно убрать из приложения и освободить место, а при необходимости загрузить обратно. Открытый период не затрагивается. Купленные товары останутся в Базе.</p>
+  <div class="top"><button class="back" type="button" data-go="back">‹ Назад</button><h2>Закрытые периоды</h2></div>
+  <p class="muted hint">Записи закрытых периодов можно удалить, чтобы приложение оставалось лёгким. Останутся поставщики с их фото, базары и подсказки, а купленные товары и услуги — в Базе, с ценой и датой. Открытый период не затрагивается.</p>
   <div class="sum" id="ar-sum"></div>
   <div id="ar-note" class="stack"></div>
-  <button class="btn primary full" type="button" id="ar-make">Создать архив</button>
-  <button class="btn danger full" type="button" id="ar-remove" hidden>Убрать из приложения</button>
+  <p class="muted hint" id="ar-make-hint">Архив — по желанию: фото в нём сжимаются, файл сохраняется в «Файлы» или iCloud, и записи можно вернуть кнопкой «Загрузить архив». Без архива удаление не отменить.</p>
+  <button class="btn full" type="button" id="ar-make">Сначала сохранить архив</button>
+  <button class="btn danger full" type="button" id="ar-remove">Удалить записи</button>
 </section>
 
 <!-- UNARCHIVE -->
@@ -646,9 +650,10 @@ tr[data-open]{cursor:pointer}
 <!-- WIPE -->
 <section id="v-wipe" class="stack" hidden>
   <div class="top"><button class="back" type="button" data-go="more">‹ Настройки</button><h2>Удаление записей</h2></div>
-  <div class="note bad"><span>Будут удалены все закупки, выдачи, периоды, фото закупок, поставщики и журнал изменений. Нумерация начнётся с №001. Отменить это нельзя.</span></div>
+  <div class="note bad"><span>Будут удалены все периоды, включая открытый, выдачи, закупки с фото чеков и товара, возвраты, погашения и журнал изменений. Нумерация начнётся с №001. Отменить это нельзя.</span></div>
   <div class="sum" id="w-sum"></div>
-  <p class="muted hint">ФИО, организация, базары и база товаров останутся. Точки из базы останутся в списке поставщиков.</p>
+  <div id="w-note" class="stack"></div>
+  <p class="muted hint">Останутся ФИО, организация, поставщики с их фото, базары, подсказки и База. Купленные товары и услуги перейдут в Базу с ценой и датой. Чтобы удалить только сданные периоды, есть кнопка «Удалить закрытые периоды».</p>
   <button class="btn full" type="button" id="w-backup">Сначала сохранить копию</button>
   <div class="field"><label class="label" for="w-word">Для подтверждения введите слово УДАЛИТЬ</label>
     <input class="input" id="w-word" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false"></div>
