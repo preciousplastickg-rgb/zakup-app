@@ -49,7 +49,6 @@ async function buildReport(period) {
     stornoSum: sumAmounts(storno),
     noDocList: active.filter(p => p.docType === 'none'),
     services: sumAmounts(active.filter(p => p.type === 'service')),
-    withoutItems: active.filter(p => !p.items.length),
     docsCount: active.filter(p => p.docType !== 'none').length,
     end,
     fileBase: `${period.number}_${period.opened}_${end}`,

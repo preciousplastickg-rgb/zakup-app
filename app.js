@@ -28,6 +28,12 @@ const pad3 = n => String(n).padStart(3, '0');
 const dShort = iso => { const [, m, d] = iso.slice(0, 10).split('-'); return `${d}.${m}`; };
 const dFull = iso => { const [y, m, d] = iso.slice(0, 10).split('-'); return `${d}.${m}.${y}`; };
 const radioVal = name => (document.querySelector(`input[name="${name}"]:checked`) || {}).value;
+// Число и единица в конце названия не разрываются переносом: иначе последняя строка — одно «м» или «кг».
+// Только в конце (или перед запятой, где начинается следующая позиция): «0,45 мм» в середине длинного названия
+// не склеивается, иначе целиком уходило бы за многоточие второй строки, и толщину было бы не видно.
+// Только при показе: в базе, Excel и PDF название остаётся как введено. \b для кириллицы не работает, отсюда явный конец.
+const UNIT_AT_END = /(\d) (?=(?:мм|см|м²|м³|м|п\.м\.|кг|г|т|мл|л|шт|уп\.|лист|меш\.)(?:[,;)]|\s*$))/giu;
+const keepUnit = s => String(s ?? '').replace(UNIT_AT_END, '$1\u00a0');
 
 // Опасное действие требует второго нажатия: первое вызывает arm(), а случайный двойной тап за второе не считается.
 function pressedTwice(armedAt, arm) {
@@ -56,6 +62,23 @@ function confirmTwice(button, label, confirmLabel, action, armedClass = 'btn war
 // Строка карточки (dl.kv) и строка итогов (.sum).
 const kvRow = (dt, dd) => `<div><dt>${dt}</dt><dd>${dd}</dd></div>`;
 const sumRow = (label, value, cls = '') => `<div${cls ? ` class="${cls}"` : ''}><span>${label}</span><span class="v">${value}</span></div>`;
+// Значение-фраза («в копии 3, сейчас 5»): обычным шрифтом, моноширинный сжал бы в ней пробелы.
+const textRow = (label, value) => `<div><span>${label}</span><span class="v txt">${value}</span></div>`;
+
+// Цифры в столбцах моноширинные, а № и «сом» — обычным шрифтом: в Plex Mono № похож на ₱.
+const noMark = no => `<span class="sans">№</span>${pad3(no)}`;
+const som = tyiyn => `${money(tyiyn)}<span class="sans"> сом</span>`;
+// Номер в списке тёмный: по нему находят бумажный чек. Дата под ним серая.
+const noCell = (no, dt) => `<span class="no"><b>${noMark(no)}</b><br>${dShort(dt)}</span>`;
+
+// Заголовок шапки — не больше двух строк (CSS), длинный чуть мельче. Если шапка его обрезала,
+// полное название видно в самом экране: show() открывает строку fullName.
+const TITLE_LONG = 24;
+function setTopTitle(el, text) {
+  el.textContent = keepUnit(text);
+  el.classList.toggle('long', text.length > TITLE_LONG);
+}
+const fullName = text => (text.length > TITLE_LONG ? `<p class="full-name" hidden>${esc(keepUnit(text))}</p>` : '');
 
 function plural(n, one, few, many) {
   const a = n % 100, b = n % 10;
@@ -86,6 +109,8 @@ let viewSnapshot = '';
 let leaveWarnedAt = 0;
 let peek = null;         // пока соседний экран готовится к свайпу, show только запоминает его
 let backArmed = false;   // Android: есть запись в истории, которую заберёт системная кнопка «Назад»
+let readyView = null;    // экран, где собрали файл для окна «Файл готов»: на другом экране окно закрывается
+let readyPeriod = null;  // период отчёта, из которого эти файлы: в Отчёте другого периода окно тоже закрывается
 
 /* Переходы вглубь: «Должен» → поставщик → закупка. «Назад» возвращает на прошлый экран и на то же место списка. */
 const trail = [];        // { view, open, scroll }: экраны, с которых ушли вглубь
@@ -120,24 +145,66 @@ function show(view, reopen = NAV[view]) {
     peek.reopen = reopen;
     return;
   }
+  closeViewer(false);
   const scrollTop = restoredScroll(view);
   if (returning && returning.view === view) trail.pop();
   returning = null;
   if (TABS.includes(view)) trail.length = 0;
-  // Фильтр «без позиций» нужен, пока разбирают чеки (главная ↔ карточка). Ушли на другую вкладку — разбор закончен.
-  if (TABS.includes(view) && view !== 'home') homeNoItems = false;
   here = reopen;
   VIEWS.forEach(v => { $('v-' + v).hidden = v !== view; });
+  growFields($('v-' + view));
   currentView = view;
   viewSnapshot = snapshotView(view);
   leaveWarnedAt = 0;
   $('toast').hidden = true;
+  // Окно «Файл готов» относится к экрану, где собирали файл: за человеком на другие экраны оно не идёт.
+  if (!$('ready').hidden && view !== readyView) $('ready-close').click();
   $('tabbar').hidden = !TABS.includes(view);
+  document.body.classList.toggle('bar-on', !!$('v-' + view).querySelector('.tab-actions'));
   document.querySelectorAll('.tab').forEach(t => t.setAttribute('aria-current', String(t.dataset.go === view)));
   if (!PHOTO_VIEWS.includes(view)) releaseViewPhotos();
+  const full = $('v-' + view).querySelector('.full-name');
+  if (full) {
+    const title = $('v-' + view).querySelector('.top h2');
+    full.hidden = title.scrollHeight <= title.clientHeight + 1;
+  }
   window.scrollTo(0, scrollTop);
   if (view !== 'home') armSystemBack();
 }
+
+/* Поля названий (товар, поставщик, точка) — textarea в одну строку, которая растёт до трёх (по просьбе пользователя):
+   длинное имя видно целиком, а отличаются варианты как раз концом — цветом, толщиной, номером контейнера.
+   Значение остаётся одной строкой: перевод строки не вводится, Enter ведёт к следующему полю, как раньше. */
+function growField(el) {
+  el.style.height = '';
+  // У скрытого поля высоты нет: его вырастит show(), когда экран откроется.
+  if (!el.getClientRects().length) return;
+  el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
+}
+function growFields(root) {
+  root.querySelectorAll('textarea.grow').forEach(growField);
+}
+const isGrow = el => !!el.matches && el.matches('textarea.grow');
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && isGrow(e.target)) e.preventDefault();
+}, true);
+document.addEventListener('beforeinput', e => {
+  if (isGrow(e.target) && (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph')) e.preventDefault();
+}, true);
+// Вставленный текст с переводами строк — одной строкой. В фазе захвата: подсказки поля видят уже исправленное значение.
+document.addEventListener('input', e => {
+  if (!isGrow(e.target)) return;
+  if (/[\r\n]/.test(e.target.value)) e.target.value = e.target.value.replace(/\s*[\r\n]+\s*/g, ' ');
+  growField(e.target);
+}, true);
+// Поворот телефона меняет ширину, а с ней и число строк.
+let grownWidth = window.innerWidth;
+window.addEventListener('resize', () => {
+  if (window.innerWidth === grownWidth || !currentView) return;
+  grownWidth = window.innerWidth;
+  growFields($('v-' + currentView));
+});
 
 function armSystemBack() {
   if (!ANDROID || backArmed) return;
@@ -162,7 +229,7 @@ async function renderTab(tab, extra, render) {
 }
 
 async function showHome() {
-  await renderTab('home', homeNoItems, renderHome);
+  await renderTab('home', '', renderHome);
   show('home');
 }
 
@@ -218,16 +285,10 @@ const SWIPE_STALE_MS = 80;           // палец постоял перед о�
 const SWIPE_RESIST = 0.3;            // дальше листать некуда: экран лишь немного поддаётся
 const SWIPE_SETTLE_MS = [140, 280];  // доезжает тем быстрее, чем быстрее был взмах
 const SWIPE_SIDEWAYS_RATIO = 1.5;    // наклонное движение — это прокрутка страницы
-// Здесь палец и так ходит вбок: ведут по графику, двигают курсор в поле.
-const SWIPE_IGNORE = '.plot, input:not([type="radio"]):not([type="checkbox"]), textarea, select';
+// Здесь палец и так ходит вбок: ведут по графику, двигают курсор в поле, листают и закрывают фото на весь экран.
+const SWIPE_IGNORE = '.plot, .viewer, input:not([type="radio"]):not([type="checkbox"]), textarea, select';
 let swipeStart = null;
 let drag = null;
-
-// Таблица мешает свайпу, только если её действительно есть куда листать.
-function scrollsSideways(target) {
-  const box = target.closest('.scroll');
-  return !!box && box.scrollWidth > box.clientWidth;
-}
 
 function swipeGoal(dir) {
   if (TABS.includes(currentView)) return TABS[TABS.indexOf(currentView) - dir] || null;
@@ -264,6 +325,7 @@ async function prepareTarget(d) {
   d.target.style.position = 'fixed';
   d.target.classList.add('dragging');
   d.target.hidden = false;
+  growFields(d.target);
   if (TABS.includes(d.view) && !TABS.includes(currentView)) {
     d.bar = $('tabbar');
     d.bar.classList.add('swipe-bar');
@@ -355,7 +417,7 @@ document.addEventListener('touchstart', e => {
     return;
   }
   swipeStart = null;
-  if (e.touches.length !== 1 || e.target.closest(SWIPE_IGNORE) || scrollsSideways(e.target)) return;
+  if (e.touches.length !== 1 || e.target.closest(SWIPE_IGNORE)) return;
   swipeStart = { x: e.touches[0].clientX, y: e.touches[0].clientY };
 }, { passive: true });
 
@@ -384,6 +446,12 @@ if (ANDROID) {
   history.scrollRestoration = 'manual';
   window.addEventListener('popstate', () => {
     backArmed = false;
+    // «Назад» сначала закрывает фото на весь экран, экран под ним остаётся.
+    if (!$('viewer').hidden) {
+      closeViewer();
+      armSystemBack();
+      return;
+    }
     const go = swipeGoal(1);
     if (!go) {
       toast('Нажмите «Назад» ещё раз, чтобы выйти.');
@@ -397,16 +465,9 @@ if (ANDROID) {
   });
 }
 
-// iOS держит приложение в памяти днями: дата в шапке не должна застывать, а фильтр «без позиций»
-// не должен назавтра прятать записи. Быстро заглянуть в другое приложение и вернуться — разбор чеков продолжается.
-const FILTER_IDLE_MS = 30 * 60 * 1000;
-let hiddenAt = 0;
+// iOS держит приложение в памяти днями: дата в шапке не должна застывать.
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) {
-    hiddenAt = Date.now();
-    return;
-  }
-  if (hiddenAt && Date.now() - hiddenAt > FILTER_IDLE_MS) homeNoItems = false;
+  if (document.hidden) return;
   if (!$('v-home').hidden) renderHome();
   checkForUpdate().catch(() => {});
 });
@@ -475,33 +536,67 @@ $('s-update').onclick = async e => {
 
 const methodTag = method => `<span class="tag adv">${method === 'cash' ? 'нал' : 'перевод'}</span>`;
 
-function renderOperation({ kind, x }) {
+// Сумма закупки в долг: крупно то, что складывается в итог открытого списка.
+// Обычно это полная сумма, как на чеке, без мелкой строки: метка «долг N» рядом уже говорит, сколько осталось отдать,
+// и второе число со словом «долг» путалось с ней (по просьбе пользователя). В «Израсходовано» крупно — сколько ушло
+// из аванса, мелко «в долг …» объясняет разницу с чеком; в «Взято в долг» — часть в долг, мелко «из …», если она не вся сумма.
+function purchaseAmount(x, part) {
+  const debt = debtOf(x);
+  if (!debt || !part) return `−${money(x.amount)}`;
+  if (part === 'debt') return `${money(debt)}${debt < x.amount ? `<small>из ${money(x.amount)}</small>` : ''}`;
+  const paid = x.amount - debt;
+  return `${paid ? `−${money(paid)}` : '0'}<small>в долг ${money(debt)}</small>`;
+}
+
+// part — какая часть суммы закупки в долг идёт в итог списка (purchaseAmount).
+// byDay — строка под заголовком дня (главная): даты в ней нет, у закупки слева только номер.
+function renderOperation({ kind, x, part = '', byDay = false }) {
+  const dateCell = iso => `<span class="no">${byDay ? '' : dShort(iso)}</span>`;
   if (kind === 'advance') {
-    return `<button class="item" type="button" data-open="advance:${x.id}"><span class="no">${dShort(x.date)}</span><span class="body"><span class="t">Выдача аванса${methodTag(x.method)}</span><span class="s">${esc(x.by)}</span></span><span class="a good">+${money(x.amount)}</span></button>`;
+    return `<button class="item" type="button" data-open="advance:${x.id}">${dateCell(x.date)}<span class="body"><span class="t">Выдача аванса${methodTag(x.method)}</span><span class="s">${esc(x.by)}</span></span><span class="a good">+${money(x.amount)}</span></button>`;
   }
   if (kind === 'return') {
-    return `<button class="item" type="button" data-open="return:${x.id}"><span class="no">${dShort(x.dt)}</span><span class="body"><span class="t">Возврат денег${methodTag(x.method)}</span><span class="s">${esc(x.to)}</span></span><span class="a">−${money(x.amount)}</span></button>`;
+    return `<button class="item" type="button" data-open="return:${x.id}">${dateCell(x.dt)}<span class="body"><span class="t">Возврат денег${methodTag(x.method)}</span><span class="s">${esc(x.to)}</span></span><span class="a">−${money(x.amount)}</span></button>`;
   }
   if (kind === 'repayment') {
-    return `<button class="item" type="button" data-open="repayment:${x.id}"><span class="no">${dShort(x.dt)}</span><span class="body"><span class="t">Погашение долга${methodTag(x.method)}</span><span class="s">${esc(x.supplierName)}${x.no ? ` · за №${pad3(x.no)}` : ''}</span></span><span class="a">−${money(x.amount)}</span></button>`;
+    return `<button class="item" type="button" data-open="repayment:${x.id}">${dateCell(x.dt)}<span class="body"><span class="t">Погашение долга${methodTag(x.method)}</span><span class="s">${esc(x.supplierName)}${x.no ? ` · за №${pad3(x.no)}` : ''}</span></span><span class="a">−${money(x.amount)}</span></button>`;
   }
   const storno = x.status === 'storno';
   const noDoc = x.docType === 'none';
   // Метки идут первыми: длинное имя поставщика не должно вытеснять их за многоточие.
   const tags = (x.type === 'service' ? '<span class="tag adv">услуга</span>' : '') +
     (storno ? '<span class="tag bad">сторно</span>' : noDoc ? '<span class="tag warn">нет документа</span>' : '') +
-    (debtOf(x) ? '<span class="tag warn">в долг</span>' : '');
-  const doc = storno || noDoc ? '' : ` · ${DOC[x.docType]}`;
-  const noItems = x.noItems ? '<br><span class="tag warn">без позиций</span>' : '';
-  return `<button class="item${storno ? ' storno' : ''}" type="button" data-open="card:${x.id}"><span class="no">№${pad3(x.no)}<br>${dShort(x.dt)}</span><span class="body"><span class="t">${esc(purchaseTitle(x) || x.supplierName)}</span><span class="s">${tags}${tags ? ' ' : ''}${esc(x.supplierName)}${doc}</span></span><span class="a">−${money(x.amount)}${noItems}</span></button>`;
+    debtTag(x, x.repaid || 0);
+  // Поставщик и документ — отдельными блоками: многоточие режет имя поставщика, а тип документа остаётся виден.
+  const doc = storno || noDoc ? '' : `<span class="doc">\u00a0· ${DOC[x.docType]}</span>`;
+  return `<button class="item${storno ? ' storno' : ''}" type="button" data-open="card:${x.id}">${byDay ? `<span class="no only"><b>${noMark(x.no)}</b></span>` : noCell(x.no, x.dt)}<span class="body"><span class="t">${esc(keepUnit(purchaseTitle(x) || x.supplierName))}</span><span class="s facts">${tags}${tags ? ' ' : ''}<span class="who">${esc(x.supplierName)}</span>${doc}</span></span><span class="a">${purchaseAmount(x, part)}</span></button>`;
+}
+
+// Метка долга: сколько ещё отдать поставщику, а после погашения — зелёное «долг погашен».
+// Одна и та же в карточке и в списках: по ней видно, кому ещё платить.
+function debtTag(x, repaid) {
+  const debt = debtOf(x);
+  if (!debt) return '';
+  const left = debt - repaid;
+  return left > 0 ? `<span class="tag warn">долг ${money(left)}</span>` : '<span class="tag good">долг погашен</span>';
+}
+
+// Погашено по каждой закупке в долг: для метки «долг …» в строке списка.
+async function repaidByPurchase(purchases) {
+  const ids = purchases.filter(p => debtOf(p)).map(p => p.id);
+  const repaid = new Map();
+  if (!ids.length) return repaid;
+  (await db.repayments.where('purchaseId').anyOf(ids).toArray())
+    .forEach(r => repaid.set(r.purchaseId, (repaid.get(r.purchaseId) || 0) + r.amount));
+  return repaid;
 }
 
 const supplierNames = async () => new Map((await db.suppliers.toArray()).map(s => [s.id, s.name]));
 
 // Строки списка операций: закупки с именем поставщика, погашения — с закупкой, за которую заплачено.
 async function purchaseOps(purchases, extra = () => ({})) {
-  const names = await supplierNames();
-  return purchases.map(p => ({ kind: 'purchase', at: p.dt, x: { ...p, supplierName: names.get(p.supplierId), ...extra(p) } }));
+  const [names, repaid] = await Promise.all([supplierNames(), repaidByPurchase(purchases)]);
+  return purchases.map(p => ({ kind: 'purchase', at: p.dt, x: { ...p, supplierName: names.get(p.supplierId), repaid: repaid.get(p.id) || 0, ...extra(p) } }));
 }
 
 async function repaymentOps(repayments) {
@@ -517,7 +612,6 @@ const advanceOps = advances => advances.map(a => ({ kind: 'advance', at: a.date 
 const returnOps = returns => returns.map(r => ({ kind: 'return', at: r.dt, x: r }));
 const sortOps = ops => ops.sort((a, b) => b.at.localeCompare(a.at) || b.x.id - a.x.id);
 
-let homeNoItems = false;   // на главной показаны только закупки без позиций
 let homePeriodId = null;   // период плашки: её цифры раскрываются списками
 
 // Цифры плашки нажимаются: за каждой — список записей, из которых она сложилась.
@@ -533,84 +627,154 @@ function renderPlate(sum, debt) {
   $('h-meta').innerHTML = cells.join('');
 }
 
-// Главную рисуют несколько путей сразу: вкладка, возврат в приложение, фильтр, бэкап. Сначала всё читается,
+// Главную рисуют несколько путей сразу: вкладка, возврат в приложение, бэкап. Сначала всё читается,
 // потом DOM пишется за один раз и только последней начатой отрисовкой: медленная старая не затрёт новую.
 let homeDraw = 0;
 
 async function renderHome() {
   const draw = ++homeDraw;
-  // Отрисовка не через renderTab (фильтр, возврат в приложение) делает метку вкладки неверной.
+  // Отрисовка не через renderTab (возврат в приложение, бэкап) делает метку вкладки неверной.
   tabStamps.home = null;
-  const onlyNoItems = homeNoItems;
   const period = await getCurrentPeriod();
   const closed = !!period && period.status === 'closed';
   const [sum, debts, org, reminder] = await Promise.all([periodSummary(period), getDebts(), getSetting('org'), backupReminder()]);
-  // После закрытия позиции внести нельзя, поэтому метка нужна только в открытом периоде.
-  const needsItems = p => !closed && p.status === 'active' && !p.items.length;
-  const noItemsCount = sum.purchases.filter(needsItems).length;
-  const filtered = onlyNoItems && noItemsCount > 0;
-  const [purchaseRows, repaymentRows] = await Promise.all([
-    purchaseOps(sum.purchases.filter(p => !filtered || needsItems(p)), p => ({ noItems: needsItems(p) })),
-    filtered ? [] : repaymentOps(sum.repayments),
-  ]);
+  const [purchaseRows, repaymentRows] = await Promise.all([purchaseOps(sum.purchases), repaymentOps(sum.repayments)]);
+  const operations = sortOps([...purchaseRows, ...advanceOps(sum.advances), ...returnOps(sum.returns), ...repaymentRows]);
+  const totals = await dayTotals(operations, period);
   if (draw !== homeDraw) return false;
 
   homePeriodId = period ? period.id : null;
-  if (!noItemsCount) homeNoItems = false;
-  const operations = sortOps([
-    ...purchaseRows,
-    ...(filtered ? [] : [...advanceOps(sum.advances), ...returnOps(sum.returns), ...repaymentRows]),
-  ]);
 
   $('h-org').textContent = org;
   $('h-date').textContent = dFull(nowLocal());
   $('h-period').textContent = period ? period.number + (closed ? ' · закрыт' : '') : 'Период не открыт';
+  // Закрытый период: в панели внизу одна кнопка — открыть новый.
   $('b-newp').hidden = !closed;
-  $('h-actions').hidden = closed;
+  ['b-new', 'b-adv', 'b-ret'].forEach(id => { $(id).hidden = closed; });
   $('h-bal').innerHTML = `${money(sum.balance)}<small>сом</small><span class="chev">›</span>`;
   $('h-bal').classList.toggle('neg', sum.balance < 0);
   renderPlate(sum, sumLeft(debts));
 
+  // Заметки короткие, по строке: иначе на iPhone SE список операций уходит за экран.
+  // Сумма в заметке нажимается, как любая сумма: закрытый период и перерасход ведут в «Итоги», без документов — к этим закупкам.
+  const noDocCount = sum.purchases.filter(p => p.status === 'active' && p.docType === 'none').length;
   const notes = [];
   if (BROWSER_TAB) notes.push('<div class="note warn"><span>Это вкладка браузера, а не приложение с экрана «Домой». Записи здесь хранятся отдельно: откройте Подотчёт с иконки на экране «Домой».</span></div>');
-  if (closed) notes.push(`<div class="note warn"><span>Период закрыт ${dFull(period.closed)}. Возврат в кассу: <b class="num">${money(sum.returned)} сом</b>.${sum.balance > 0 ? ` На руках осталось <b class="num">${money(sum.balance)} сом</b>, в новый период этот остаток не перейдёт.` : ''}</span></div>`);
-  if (sum.balance < 0) notes.push(`<div class="note bad"><span>Перерасход <b class="num">${money(-sum.balance)} сом</b>. Будет отражён в отчёте отдельной строкой.</span></div>`);
-  if (sum.noDoc > 0) notes.push(`<div class="note warn"><span>Без документов: <b class="num">${money(sum.noDoc)} сом</b>. Бухгалтерия может не принять эти расходы.</span></div>`);
-  if (reminder) notes.push(`<div class="note info"><span>${reminder.never ? `Бэкапа ещё не было, закупок: ${reminder.count}` : `Последний бэкап ${reminder.days} дн. назад, закупок с тех пор: ${reminder.count}`}. Данные хранятся только на этом телефоне.</span></div><button class="btn full" type="button" id="h-backup">Сохранить копию</button>`);
+  if (closed) notes.push(`<button class="note warn" type="button" data-totals><span>Период закрыт ${dFull(period.closed)}. Возврат в кассу: <b class="tnum">${money(sum.returned)} сом</b>.${sum.balance > 0 ? ` На руках осталось <b class="tnum">${money(sum.balance)} сом</b>, в новый период этот остаток не перейдёт.` : ''}</span><span class="chev">›</span></button>`);
+  if (sum.balance < 0) notes.push(`<button class="note bad" type="button" data-totals><span>Перерасход, в отчёте отдельно</span><b class="tnum">${money(-sum.balance)}</b><span class="chev">›</span></button>`);
+  if (noDocCount) notes.push(`<button class="note warn" type="button" data-sum="noDoc"><span>Без документов · ${countLabel(noDocCount, 'закупка', 'закупки', 'закупок')}</span><b class="tnum">${money(sum.noDoc)}</b><span class="chev">›</span></button>`);
+  if (reminder) notes.push(`<button class="note info act" type="button" id="h-backup"><span>${backupNote(reminder)}</span><span class="act-label">Сохранить</span></button>`);
   $('h-notes').innerHTML = notes.join('');
   if (reminder) $('h-backup').onclick = e => runBackup(e.currentTarget, renderHome);
 
-  // Отфильтрованный список не должен выглядеть как пропажа записей: сколько из скольких и что скрыто.
-  $('h-count').textContent = filtered
-    ? `без позиций ${noItemsCount} из ${sum.count}`
-    : `${sum.count} ${plural(sum.count, 'закупка', 'закупки', 'закупок')}`;
-  $('h-filter-note').hidden = !filtered;
-  $('h-filter').hidden = !noItemsCount;
-  $('h-filter').className = filtered ? 'btn full' : 'linkbtn';
-  $('h-filter').textContent = filtered ? 'Показать все операции' : `Показать без позиций: ${noItemsCount}`;
+  $('h-count').textContent = `${sum.count} ${plural(sum.count, 'закупка', 'закупки', 'закупок')}`;
   $('h-list').innerHTML = operations.length
-    ? operations.map(renderOperation).join('')
-    : '<div class="empty">Операций пока нет. Начните с выдачи аванса.</div>';
+    ? renderByDay(operations, totals)
+    : '<div class="list"><div class="empty">Операций пока нет. Начните с выдачи аванса.</div></div>';
   return true;
 }
 
-$('h-filter').onclick = () => {
-  homeNoItems = !homeNoItems;
-  renderHome();
-};
-$('b-new').onclick = () => openNew();
-$('b-adv').onclick = () => openAdvance('advance');
-$('b-ret').onclick = () => openAdvance('return');
+// Напоминание — одна строка 44 pt вместе с «Сохранить»: «+15 закупок» короче «с тех пор 15 закупок», которое переносилось.
+// Число и слово неразрывны: на узком экране строка переносится после запятой, а не перед «закупок».
+function backupNote({ never, days, count }) {
+  const n = countLabel(count, 'закупка', 'закупки', 'закупок').replace(/ /g, '\u00a0');
+  return never ? `Копии ещё нет, ${n}` : `Копия ${backupAgo(days)}, +${n}`;
+}
+
+// Дни календарные (backupAge): копия, сделанная вчера вечером, утром — «вчера», а не «сегодня».
+const backupAgo = days => (days === 0 ? 'сегодня' : days === 1 ? 'вчера' : `${days}\u00a0дн. назад`);
+
+const MONTHS_OF = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+const WEEKDAYS = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
+
+// «Сегодня», «Вчера», «4 декабря, чт»; год — только если он не текущий (период бывает через Новый год).
+function dayTitle(iso) {
+  const today = todayIso();
+  if (iso === today) return 'Сегодня';
+  if (iso === isoPlusDays(today, -1)) return 'Вчера';
+  const d = dateOf(iso);
+  return `${d.getDate()} ${MONTHS_OF[d.getMonth()]}${iso.slice(0, 4) === today.slice(0, 4) ? '' : ` ${d.getFullYear()}`}, ${WEEKDAYS[d.getDay()]}`;
+}
+
+/* Операции главной — по дням (по просьбе пользователя): вечером деньги в кармане сверяют с чеками за день.
+   В заголовке дня — действующие закупки и их полная сумма, как «Закуплено» в статистике дня, куда ведёт нажатие.
+   Статистика дня идёт через все периоды, поэтому и заголовок считает закупки всех периодов за этот день (dayTotals):
+   в день закрытия и открытия нового периода закупки закрытого сюда входят, и заголовок говорит, сколько их там.
+   День без закупок (только выдача или сторно) не нажимается: в его статистике нечего смотреть. */
+function renderByDay(operations, totals) {
+  const days = [];
+  operations.forEach(op => {
+    const day = op.at.slice(0, 10);
+    if (!days.length || days[days.length - 1].day !== day) days.push({ day, ops: [] });
+    days[days.length - 1].ops.push(op);
+  });
+  return days.map(({ day, ops }) => {
+    const { count, sum, other } = totals.get(day) || { count: 0, sum: 0, other: 0 };
+    const elsewhere = other ? `, ${other} в\u00a0другом периоде` : '';
+    const title = `<span><b>${dayTitle(day)}</b>${count ? ` · ${countLabel(count, 'закупка', 'закупки', 'закупок')}${elsewhere}` : ''}</span>`;
+    const head = count
+      ? `<button class="day-h" type="button" data-day="${day}">${title}<span class="v">−${money(sum)}<span class="chev">›</span></span></button>`
+      : `<div class="day-h">${title}</div>`;
+    return `${head}<div class="list">${ops.map(op => renderOperation({ ...op, byDay: true })).join('')}</div>`;
+  }).join('');
+}
+
+// Действующие закупки всех периодов по дням, что видны на главной: { count, sum, other — из других периодов }.
+// Одним запросом по индексу dt за даты списка, как purchasesBetween у статистики.
+async function dayTotals(operations, period) {
+  const totals = new Map();
+  if (!operations.length) return totals;
+  const days = operations.map(op => op.at.slice(0, 10));
+  const [from, to] = [days[days.length - 1], days[0]];   // операции уже от новых к старым
+  const list = await db.purchases.where('dt').between(from, `${to}T99`, true, true).toArray();
+  list.forEach(p => {
+    if (p.status !== 'active') return;
+    const day = p.dt.slice(0, 10);
+    const t = totals.get(day) || { count: 0, sum: 0, other: 0 };
+    t.count += 1;
+    t.sum += p.amount;
+    if (!period || p.periodId !== period.id) t.other += 1;
+    totals.set(day, t);
+  });
+  return totals;
+}
+
+// Статистика одного дня: тот же экран, что Отчёт → Статистика → День, листается ‹ › дальше.
+function openDayStats(day) {
+  statsRange.mode = 'day';
+  statsRange.anchor = day;
+  statsRange.moved = day < todayIso();   // прошлый день остаётся выбранным, сегодняшний идёт за датой
+  reportView = 'stats';
+  tabStamps.report = null;               // диапазон выбран здесь: Отчёт перерисуется с ним
+  showReport(homePeriodId);
+}
+
+// Остаток раскрывается расчётом: из чего он сложился, по строкам.
+function openTotals() {
+  if (!homePeriodId) return;
+  reportView = 'sum';
+  showReport(homePeriodId);
+}
+
+$('b-new').onclick = () => drill(() => openNew());
+// Панель кнопок закреплена и нажимается с любой глубины списка: «Назад» и сохранение возвращают на то же место.
+$('b-adv').onclick = () => drill(() => openAdvance('advance'));
+$('b-ret').onclick = () => drill(() => openAdvance('return'));
 $('h-meta').addEventListener('click', e => {
   const b = e.target.closest('[data-sum]');
   if (b) drill(() => openList(SUM_LISTS[b.dataset.sum](homePeriodId)));
 });
-// Остаток раскрывается расчётом: из чего он сложился, по строкам.
-$('h-bal').onclick = () => {
-  if (!homePeriodId) return;
-  reportView = 'sum';
-  showReport(homePeriodId);
-};
+$('h-notes').addEventListener('click', e => {
+  const b = e.target.closest('[data-sum], [data-totals]');
+  if (!b) return;
+  if (b.dataset.sum) drill(() => openList(SUM_LISTS[b.dataset.sum](homePeriodId)));
+  else openTotals();
+});
+$('h-list').addEventListener('click', e => {
+  const h = e.target.closest('[data-day]');
+  if (h) openDayStats(h.dataset.day);
+});
+$('h-bal').onclick = openTotals;
 $('b-newp').onclick = async () => {
   await openNewPeriod();
   await showHome();
@@ -651,7 +815,7 @@ const KNOWN_SHOTS = 3;   // столько прошлых снимков пос�
 function renderPhotos(kind) {
   const { list, box, title, alt } = FORM_PHOTOS[kind];
   $(box).innerHTML = form[list].map((p, i) =>
-    `<span class="thumb"><img src="${p.url}" alt="${alt} ${i + 1}"><button type="button" data-del-photo="${kind}" data-index="${i}" aria-label="Удалить: ${alt} ${i + 1}"><span>×</span></button></span>`
+    `<span class="thumb"><img src="${p.url}" alt="${alt} ${i + 1}" data-view="f-${kind}"><button type="button" data-del-photo="${kind}" data-index="${i}" aria-label="Удалить: ${alt} ${i + 1}"><span>×</span></button></span>`
   ).join('');
   const service = radioVal('type') === 'service';
   const empty = {
@@ -676,7 +840,7 @@ function clearPhotos() {
 function showKnownShots(shots) {
   form.knownUrls.forEach(url => URL.revokeObjectURL(url));
   form.knownUrls = shots.slice(0, KNOWN_SHOTS).map(shot => URL.createObjectURL(shot.blob));
-  $('f-sp-known').innerHTML = form.knownUrls.map(url => `<button class="shot" type="button" aria-label="Увеличить снимок"><img src="${url}" alt="Прошлый снимок поставщика"></button>`).join('');
+  $('f-sp-known').innerHTML = form.knownUrls.map(url => viewShot({ url, alt: 'Прошлый снимок поставщика', group: 'f-known' })).join('');
   $('f-sp-known-hint').hidden = !shots.length;
 }
 
@@ -688,11 +852,6 @@ async function updateKnownShots() {
   const shots = known ? await getSupplierPhotos(known.id) : [];
   if (query === name()) showKnownShots(shots);
 }
-
-$('f-sp-known').addEventListener('click', e => {
-  const shot = e.target.closest('.shot');
-  if (shot) shot.classList.toggle('wide');
-});
 
 function renderPlaces(selected) {
   const names = form.bazaars.map(b => b.name);
@@ -715,7 +874,10 @@ function applyPurchaseType() {
   updateSuggestions();
 }
 
-$('f-type').addEventListener('change', applyPurchaseType);
+$('f-type').addEventListener('change', () => {
+  applyPurchaseType();
+  applyDocPayDefaults();
+});
 
 function fillForm({ editing, no, balance, bazaars, suppliers, history, place, type, docType, payment }) {
   form.editing = editing;
@@ -731,8 +893,8 @@ function fillForm({ editing, no, balance, bazaars, suppliers, history, place, ty
   $('f-save').textContent = editing ? 'Сохранить изменения' : 'Сохранить закупку';
 
   $('n-title').textContent = editing ? 'Правка закупки' : 'Новая закупка';
-  $('n-no').textContent = '№' + pad3(no);
-  $('f-back').dataset.go = editing ? 'card' : 'home';
+  $('n-no').innerHTML = noMark(no);
+  $('f-back').dataset.go = editing ? 'card' : 'back';
   $('f-receipt-block').hidden = !!editing;
   $('f-goods-field').hidden = !!editing;
   $('f-sp-field').hidden = !!editing;
@@ -761,11 +923,9 @@ async function openNew(prefill = null) {
     db.suppliers.toArray(),
     getHintHistory(),
   ]);
-  // Документ, оплата и базар — из последней закупки, где они известны: у услуги базара нет,
-  // а у записей, оставшихся в базе до версии 7, нет документа и оплаты.
-  const lastDoc = history.find(p => p.docType);
-  const lastPay = history.find(p => p.payment);
+  // Базар — из последней закупки, где он есть: у услуги базара нет.
   const placed = history.find(p => p.place);
+  const type = prefill ? prefill.type : 'goods';
   fillForm({
     editing: null,
     no,
@@ -774,10 +934,8 @@ async function openNew(prefill = null) {
     suppliers,
     history,
     place: placed ? placed.place : '',
-    type: prefill ? prefill.type : 'goods',
-    docType: lastDoc ? lastDoc.docType : 'ekkm',
-    // В долг берут по договорённости, а не по привычке: это выбирают каждый раз сами.
-    payment: lastPay && lastPay.payment !== 'debt' ? lastPay.payment : 'cash',
+    type,
+    ...docPayDefaults(history, type),
   });
   if (prefill) {
     $('f-name').value = prefill.goodsName || '';
@@ -912,7 +1070,7 @@ function updateOverspendNote() {
   const amount = parseMoney($('f-amount').value) || 0;
   const over = formPaidNow() - form.balance;
   $('f-over').innerHTML = amount > 0 && over > 0
-    ? `<div class="note bad"><span>${radioVal('pay') === 'debt' ? 'Оплаченное сразу' : 'Сумма'} больше остатка. Перерасход составит <b class="num">${money(over)} сом</b>, сохранить можно.</span></div>`
+    ? `<div class="note bad"><span>${radioVal('pay') === 'debt' ? 'Оплаченное сразу' : 'Сумма'} больше остатка. Перерасход составит <b class="tnum">${money(over)} сом</b>, сохранить можно.</span></div>`
     : '';
   const debt = amount - formPaidNow();
   $('f-debt-hint').textContent = amount && debt > 0
@@ -935,7 +1093,8 @@ function renderSuggest(box, options, value, keepExact = false) {
   const query = value.trim().toLowerCase();
   const exact = !keepExact && options.some(o => o.toLowerCase() === query);
   const list = exact ? [] : options.filter(o => o.toLowerCase().includes(query)).slice(0, SUGGEST_LIMIT);
-  box.innerHTML = list.map(o => `<button type="button" data-value="${esc(o)}">${esc(o)}</button>`).join('');
+  // Текст в span: две строки с многоточием режет он, у самой кнопки -webkit-line-clamp в WebKit ненадёжен.
+  box.innerHTML = list.map(o => `<button type="button" data-value="${esc(o)}"><span>${esc(o)}</span></button>`).join('');
 }
 
 const typeOf = p => p.type || 'goods';
@@ -964,11 +1123,16 @@ function setRadio(name, value) {
   if (radio) radio.checked = true;
 }
 
+const knownSupplier = name => form.suppliers.find(s => s.name.toLowerCase() === name.trim().toLowerCase());
+
 // Поставщик тянет за собой всё, что у него было в прошлый раз: телефон, базар, документ, оплату.
+// Новый поставщик — документ и оплата по виду закупки: от прошлого выбранного они ему не достаются.
 function applySupplierDefaults(name) {
-  const query = name.trim().toLowerCase();
-  const known = form.suppliers.find(s => s.name.toLowerCase() === query);
-  if (!known) return;
+  const known = knownSupplier(name);
+  if (!known) {
+    applyDocPayDefaults();
+    return;
+  }
   if (!$('f-phone').value && known.phone) {
     $('f-phone').value = known.phone;
     form.autoPhone = known.phone;
@@ -976,12 +1140,34 @@ function applySupplierDefaults(name) {
   const own = form.history.filter(p => p.supplierId === known.id && typeOf(p) === radioVal('type'));
   const place = (own.length && own[0].place) || known.place;
   if (place && !form.touched.place) renderPlaces(place);
-  if (!own.length || form.editing) return;
-  // У записей, оставшихся в базе до версии 7, документа и оплаты нет: берутся из прошлой закупки, где они известны.
-  const lastDoc = own.find(p => p.docType);
-  const lastPay = own.find(p => p.payment);
-  if (!form.touched.doc && lastDoc) setRadio('doc', lastDoc.docType);
-  if (!form.touched.pay && lastPay && lastPay.payment !== 'debt') setRadio('pay', lastPay.payment);
+  applyDocPayDefaults();
+}
+
+/* Документ и оплата — из последней закупки того же вида, у известного поставщика — из его закупки этого вида
+   (по просьбе пользователя): иначе грузчики «без документа» делали бы «без документа» следующий товар.
+   У записей, оставшихся в базе до версии 7, документа и оплаты нет: берётся прошлая закупка, где они известны.
+   В долг берут по договорённости, а не по привычке: «В долг» не подставляется, его выбирают сами. */
+function docPayDefaults(history, type, supplierId = null) {
+  const same = history.filter(p => typeOf(p) === type);
+  const own = supplierId ? same.filter(p => p.supplierId === supplierId) : [];
+  const lastDoc = list => (list.find(p => p.docType) || {}).docType;
+  const lastPay = list => {
+    const p = list.find(x => x.payment);
+    return p && p.payment !== 'debt' ? p.payment : '';
+  };
+  return {
+    docType: lastDoc(own) || lastDoc(same) || 'ekkm',
+    payment: lastPay(own) || lastPay(same) || 'cash',
+  };
+}
+
+// При смене вида и поставщика пересчитываются только кнопки, которые не нажимали сами. В правке значения — из закупки.
+function applyDocPayDefaults() {
+  if (form.editing) return;
+  const known = knownSupplier($('f-supplier').value);
+  const d = docPayDefaults(form.history, radioVal('type'), known && known.id);
+  if (!form.touched.doc) setRadio('doc', d.docType);
+  if (!form.touched.pay) setRadio('pay', d.payment);
   applyPayment();
 }
 
@@ -994,6 +1180,7 @@ function dropAutoPhone() {
 function pickSupplier(name) {
   dropAutoPhone();
   $('f-supplier').value = name;
+  growField($('f-supplier'));
   applySupplierDefaults(name);
   updateSuggestions();
   updateKnownShots();
@@ -1002,35 +1189,69 @@ function pickSupplier(name) {
 // Известный товар сразу подставляет поставщика, у которого его брали в прошлый раз.
 function pickName(name) {
   $('f-name').value = name;
+  growField($('f-name'));
   const last = form.history.find(p => p.goodsName === name || p.items.some(i => i.name === name));
   const supplier = last && form.suppliers.find(s => s.id === last.supplierId);
   if (supplier && !$('f-supplier').value) pickSupplier(supplier.name);
   updateSuggestions();
 }
 
-['doc', 'pay', 'place'].forEach(name => $('f-' + name).addEventListener('change', () => { form.touched[name] = true; }));
+// По нажатию, а не change: нажатая заново уже выбранная кнопка — тоже выбор, при смене вида и поставщика её не трогают.
+['doc', 'pay', 'place'].forEach(name => $('f-' + name).addEventListener('click', e => {
+  if (e.target.matches('input')) form.touched[name] = true;
+}));
 $('f-name').addEventListener('input', updateSuggestions);
+// Документ и оплата — сразу по мере ввода: иначе они пересчитывались бы при уходе из поля, то есть в момент
+// нажатия «Сохранить», и сохранилось бы не то, что было на экране. Нажатые самим кнопки не меняются.
 $('f-supplier').addEventListener('input', () => {
   dropAutoPhone();
   updateSuggestions();
   updateKnownShots();
+  applyDocPayDefaults();
 });
-// Не на каждую букву: «ИП Асанов» может оказаться началом имени другого поставщика.
+// Телефон и базар — не на каждую букву: «ИП Асанов» может оказаться началом имени другого поставщика.
 $('f-supplier').addEventListener('change', e => applySupplierDefaults(e.target.value));
+/* После подсказки курсор сам идёт к следующему пустому обязательному полю (по просьбе пользователя): чаще выбирают
+   подсказкой, а не «Далее» на клавиатуре, и сумму не надо искать прокруткой. Фото и телефон пропускаются.
+   focus() — прямо в нажатии: иначе iPhone не откроет клавиатуру. */
+function focusField(id) {
+  const el = $(id);
+  el.focus();
+  // Поле с подписью и подсказками — между шапкой и кнопкой «Сохранить», а не под ними.
+  const box = el.closest('.field').getBoundingClientRect();
+  const top = $('v-new').querySelector('.top').getBoundingClientRect().bottom + 8;
+  const bottom = $('f-save').getBoundingClientRect().top - 8;
+  if (box.top < top) window.scrollBy(0, box.top - top);
+  else if (box.bottom > bottom) window.scrollBy(0, Math.min(box.bottom - bottom, box.top - top));
+}
+
+function focusAfterPick(from) {
+  const empty = id => !$(id).value.trim() && !$(id).readOnly;
+  if (from === 'name' && empty('f-supplier')) focusField('f-supplier');
+  else if (empty('f-amount')) focusField('f-amount');
+}
+
 $('f-name-suggest').addEventListener('click', e => {
   const b = e.target.closest('[data-value]');
-  if (b) pickName(b.dataset.value);
+  if (!b) return;
+  pickName(b.dataset.value);
+  focusAfterPick('name');
 });
 $('f-supplier-suggest').addEventListener('click', e => {
   const b = e.target.closest('[data-value]');
-  if (b) pickSupplier(b.dataset.value);
+  if (!b) return;
+  pickSupplier(b.dataset.value);
+  focusAfterPick('supplier');
 });
 
-// Кнопка «Далее» на клавиатуре ведёт к следующему обязательному полю.
-const NEXT_FIELD = { 'f-name': 'f-supplier', 'f-supplier': 'f-amount', 'f-phone': 'f-amount' };
+// Кнопка «Далее» на клавиатуре ведёт к следующему обязательному полю. В поле названия перевод строки не вводится (growField).
+// Телефон теперь ниже суммы: Enter в нём просто закрывает клавиатуру.
+const NEXT_FIELD = { 'f-name': 'f-supplier', 'f-supplier': 'f-amount' };
 $('v-new').addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  if (e.target.id === 'f-phone') e.target.blur();
   const next = NEXT_FIELD[e.target.id];
-  if (e.key !== 'Enter' || !next) return;
+  if (!next) return;
   e.preventDefault();
   $(next).focus();
 });
@@ -1139,9 +1360,9 @@ async function submitPurchase() {
   const { balance } = await periodSummary(await db.periods.get(saved.periodId));
   $('d-no').textContent = pad3(saved.no);
   const debt = payment === 'debt' ? amount - paidNow : 0;
-  $('d-sum').innerHTML = `<span class="num">${money(amount)}</span> сом · ${esc(supplierName)}` +
-    (debt ? `<br>В долг: <span class="num">${money(debt)}</span> сом` : '') +
-    `<br>Остаток: <span class="num">${money(balance)}</span> сом${balance < 0 ? ' (перерасход)' : ''}`;
+  $('d-sum').innerHTML = `<span class="tnum">${money(amount)} сом</span> · ${esc(supplierName)}` +
+    (debt ? `<br>В долг: <span class="tnum">${money(debt)} сом</span>` : '') +
+    `<br>Остаток: <span class="tnum">${money(balance)} сом</span>${balance < 0 ? ' (перерасход)' : ''}`;
   show('done');
 }
 
@@ -1222,7 +1443,8 @@ async function openLog() {
   show('log');
 }
 
-$('s-log').onclick = openLog;
+// Кнопки внизу Настроек: «Назад» возвращает к ним, а не к полю ФИО.
+$('s-log').onclick = () => drill(openLog);
 
 /* Карточка закупки */
 
@@ -1243,15 +1465,309 @@ function releaseViewPhotos() {
   viewPhotoUrls = [];
 }
 
-function renderItemsTable(x) {
-  const rows = x.items.map(i =>
-    `<tr><td>${esc(i.name)}</td><td class="r">${String(i.qty).replace('.', ',')}</td><td>${esc(i.unit)}</td><td class="r">${money(i.price)}</td><td class="r">${money(i.sum)}</td></tr>`
-  ).join('');
-  return `<div class="scroll"><table class="items-table"><thead><tr><th>Товар</th><th class="r">Кол-во</th><th>Ед.</th><th class="r">Цена</th><th class="r">Сумма</th></tr></thead><tbody>${rows}</tbody><tfoot><tr><td colspan="4">Итого</td><td class="r">${money(x.amount)}</td></tr></tfoot></table></div>`;
+/* Фото на весь экран. Чек со строками в 8 px читается только увеличенным, а пальцы на странице увеличивали её всю,
+   вместе с кнопками. Здесь пальцы и двойное нажатие увеличивают только снимок; свайп вниз или вправо и крестик
+   закрывают, влево — следующее фото этой группы. Окно появляется сразу, без анимации. */
+
+const VIEWER_MAX_ZOOM = 5;      // снимок 1600 px на экране в 390 pt: дальше видны только пиксели
+const VIEWER_TAP_ZOOM = 2.5;    // двойное нажатие: строки чека читаются
+const VIEWER_SLOP = 10;         // столько проходит палец, прежде чем у жеста появится направление
+const VIEWER_CLOSE_PX = 80;     // протянули дальше — закрыть
+const VIEWER_FLICK_PX = 30;     // или короче, но рывком:
+const VIEWER_FLICK_MS = 250;    //   быстрый жест
+const VIEWER_FLICK_SPEED = 0.4; //   или быстрое движение в конце, пикселей в мс
+const VIEWER_NEXT_SHARE = 0.3;  // к следующему фото — дальше этой доли экрана
+const VIEWER_DOUBLE_MS = 300;
+const viewer = { items: [], index: 0, scale: 1, x: 0, y: 0, ox: 0, oy: 0, opener: null, gesture: null, lastTap: null, touchedAt: 0 };
+
+// Снимок-кнопка. group — снимки одного вида на экране: между ними листают. id — сохранённый снимок закупки,
+// который можно удалить (только в карточке открытого периода).
+function viewShot({ url, alt, group, caption = alt, id = 0, wide = false }) {
+  return `<button class="shot${wide ? ' wide' : ''}" type="button" data-view="${group}" data-caption="${esc(caption)}"${id ? ` data-photo-id="${id}"` : ''} aria-label="${esc(alt)}, открыть на весь экран"><img src="${url}" alt="${esc(alt)}" loading="lazy" decoding="async"></button>`;
 }
 
-// next — следующая закупка без позиций, чтобы разбирать чеки подряд: { purchase, left }.
-async function openCard(id, next = null) {
+function viewerItems(elements) {
+  return elements.map(el => {
+    const img = el.tagName === 'IMG' ? el : el.querySelector('img');
+    return { url: img.currentSrc || img.src, alt: img.alt, caption: el.dataset.caption || img.alt, id: Number(el.dataset.photoId) || 0, group: el.dataset.view };
+  });
+}
+
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-view]');
+  if (!el || drag) return;
+  const group = [...(el.closest('section') || document).querySelectorAll(`[data-view="${el.dataset.view}"]`)];
+  openViewer(viewerItems(group), group.indexOf(el), el);
+});
+
+function openViewer(items, index, opener) {
+  viewer.items = items;
+  viewer.opener = opener;
+  $('viewer').hidden = false;
+  showViewerPhoto(index);
+  $('vw-close').focus({ preventScroll: true });
+}
+
+function closeViewer(refocus = true) {
+  if ($('viewer').hidden) return;
+  $('viewer').hidden = true;
+  $('vw-img').removeAttribute('src');
+  viewer.items = [];
+  viewer.gesture = null;
+  const { opener } = viewer;
+  viewer.opener = null;
+  if (refocus && opener && opener.isConnected) opener.focus({ preventScroll: true });
+}
+
+function showViewerPhoto(index) {
+  const item = viewer.items[index];
+  viewer.index = index;
+  viewer.lastTap = null;
+  setViewerShift(0, 0, false);
+  resetViewerZoom(false);
+  $('vw-img').src = item.url;
+  $('vw-img').alt = item.alt;
+  $('vw-cap').textContent = item.caption;
+  const many = viewer.items.length > 1;
+  $('vw-nav').hidden = !many;
+  $('vw-count').textContent = `${index + 1} из ${viewer.items.length}`;
+  $('vw-prev').disabled = index === 0;
+  $('vw-next').disabled = index === viewer.items.length - 1;
+  const del = $('vw-del');
+  del.hidden = !item.id;
+  if (!item.id) return;
+  del.className = 'btn danger full';
+  del.disabled = false;
+  confirmTwice(del, 'Удалить это фото', 'Нажмите ещё раз: удалить фото', () => removeViewerPhoto(item), 'btn warnb full');
+}
+
+// Удаляют обычно подряд: после удаления открыты оставшиеся снимки этого вида, если они есть.
+async function removeViewerPhoto(item) {
+  const { index } = viewer;
+  try {
+    await deletePhoto(item.id);
+  } catch (err) {
+    console.error(err);
+    toast('Фото не удалилось. Попробуйте ещё раз.');
+    showViewerPhoto(index);
+    return;
+  }
+  closeViewer(false);
+  await refreshCard(cardId);
+  toast('Фото удалено');
+  const rest = [...$('c-body').querySelectorAll(`[data-view="${item.group}"]`)];
+  if (currentView === 'card' && rest.length) openViewer(viewerItems(rest), Math.min(index, rest.length - 1), rest[0]);
+}
+
+// Где лежит сам снимок внутри поля просмотра (object-fit: contain) при масштабе 1.
+function viewerFit() {
+  const stage = $('vw-stage').getBoundingClientRect();
+  const img = $('vw-img');
+  const w0 = img.naturalWidth || stage.width;
+  const h0 = img.naturalHeight || stage.height;
+  const k = Math.min(stage.width / w0, stage.height / h0);
+  return { width: stage.width, height: stage.height, w: w0 * k, h: h0 * k, left: (stage.width - w0 * k) / 2, top: (stage.height - h0 * k) / 2, stage };
+}
+
+// Увеличенный снимок не уводится за край: его край не отходит от края экрана, а узкий стоит посередине.
+function clampViewer() {
+  const f = viewerFit();
+  const s = viewer.scale;
+  const axis = (pos, size, offset, full) => {
+    if (size * s <= full) return (full - size * s) / 2 - offset * s;
+    return Math.min(-offset * s, Math.max(full - (offset + size) * s, pos));
+  };
+  viewer.x = axis(viewer.x, f.w, f.left, f.width);
+  viewer.y = axis(viewer.y, f.h, f.top, f.height);
+}
+
+function paintViewer(animate) {
+  const img = $('vw-img');
+  img.classList.toggle('settling', !!animate);
+  img.style.transform = `translate3d(${viewer.x + viewer.ox}px, ${viewer.y + viewer.oy}px, 0) scale(${viewer.scale})`;
+}
+
+// Точка (cx, cy) на экране остаётся под пальцем, пока снимок увеличивается.
+function zoomViewer(scale, cx, cy) {
+  const s = Math.min(VIEWER_MAX_ZOOM, Math.max(1, scale));
+  viewer.x = cx - (cx - viewer.x) * s / viewer.scale;
+  viewer.y = cy - (cy - viewer.y) * s / viewer.scale;
+  viewer.scale = s;
+  clampViewer();
+}
+
+function resetViewerZoom(animate) {
+  viewer.scale = 1;
+  viewer.x = 0;
+  viewer.y = 0;
+  paintViewer(animate);
+}
+
+// Снимок едет за пальцем, а фон светлеет: видно, что окно закроется.
+function setViewerShift(ox, oy, animate) {
+  viewer.ox = ox;
+  viewer.oy = oy;
+  const away = Math.min(1, Math.max(ox, oy, 0) / Math.min(window.innerWidth, window.innerHeight));
+  $('viewer').style.setProperty('--vw-fade', String(1 - away * 0.85));
+  $('viewer').classList.toggle('settling', !!animate);
+  paintViewer(animate);
+}
+
+function viewerToggleZoom(cx, cy) {
+  if (viewer.scale > 1.01) resetViewerZoom(true);
+  else {
+    zoomViewer(VIEWER_TAP_ZOOM, cx, cy);
+    paintViewer(true);
+  }
+}
+
+function viewerStep(dir) {
+  const next = viewer.index + dir;
+  if (next >= 0 && next < viewer.items.length) showViewerPhoto(next);
+}
+
+const stagePoint = t => {
+  const r = $('vw-stage').getBoundingClientRect();
+  return { x: t.clientX - r.left, y: t.clientY - r.top };
+};
+const midPoint = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+const gap = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) || 1;
+
+$('viewer').addEventListener('touchstart', e => {
+  viewer.touchedAt = Date.now();
+  if (e.target.closest('button')) return;   // кнопки окна нажимаются как обычно
+  if (e.touches.length >= 2) {
+    const a = stagePoint(e.touches[0]);
+    const b = stagePoint(e.touches[1]);
+    setViewerShift(0, 0, false);
+    viewer.gesture = { mode: 'pinch', d0: gap(a, b), s0: viewer.scale, m0: midPoint(a, b), x0: viewer.x, y0: viewer.y };
+    return;
+  }
+  const p = stagePoint(e.touches[0]);
+  viewer.gesture = { mode: 'none', start: p, startAt: e.timeStamp, last: p, lastAt: e.timeStamp, speed: 0, x0: viewer.x, y0: viewer.y };
+}, { passive: true });
+
+// Не passive: страница под окном не прокручивается и не увеличивается.
+$('viewer').addEventListener('touchmove', e => {
+  if (e.cancelable) e.preventDefault();
+  const g = viewer.gesture;
+  if (!g) return;
+  if (g.mode === 'pinch') {
+    if (e.touches.length < 2) return;
+    const a = stagePoint(e.touches[0]);
+    const b = stagePoint(e.touches[1]);
+    const m = midPoint(a, b);
+    // Чуть меньше 1 и чуть больше предела — резинка: после отпускания встанет в пределы.
+    const s = Math.min(VIEWER_MAX_ZOOM * 1.25, Math.max(0.75, g.s0 * gap(a, b) / g.d0));
+    viewer.x = m.x - (g.m0.x - g.x0) * s / g.s0;
+    viewer.y = m.y - (g.m0.y - g.y0) * s / g.s0;
+    viewer.scale = s;
+    paintViewer(false);
+    return;
+  }
+  const p = stagePoint(e.touches[0]);
+  const dx = p.x - g.start.x;
+  const dy = p.y - g.start.y;
+  if (g.mode === 'none') {
+    if (Math.hypot(dx, dy) < VIEWER_SLOP) return;
+    if (viewer.scale > 1.01) g.mode = 'pan';
+    else if (Math.abs(dx) > Math.abs(dy)) g.mode = dx > 0 ? 'close-x' : 'next';
+    else g.mode = dy > 0 ? 'close-y' : 'still';
+  }
+  const axisMove = g.mode === 'close-y' ? p.y - g.last.y : p.x - g.last.x;
+  if (e.timeStamp > g.lastAt) g.speed = 0.7 * axisMove / (e.timeStamp - g.lastAt) + 0.3 * g.speed;
+  g.last = p;
+  g.lastAt = e.timeStamp;
+  const slop = d => Math.sign(d) * Math.max(0, Math.abs(d) - VIEWER_SLOP);
+  if (g.mode === 'pan') {
+    viewer.x = g.x0 + dx;
+    viewer.y = g.y0 + dy;
+    clampViewer();
+    paintViewer(false);
+  } else if (g.mode === 'close-x') setViewerShift(Math.max(0, slop(dx)), 0, false);
+  else if (g.mode === 'close-y') setViewerShift(0, Math.max(0, slop(dy)), false);
+  else if (g.mode === 'next') {
+    // Дальше листать некуда: снимок лишь немного поддаётся.
+    const pull = Math.min(0, slop(dx));
+    viewer.ox = viewer.index < viewer.items.length - 1 ? pull : pull * 0.3;
+    paintViewer(false);
+  }
+}, { passive: false });
+
+function releaseViewerGesture(e, lifted) {
+  const g = viewer.gesture;
+  viewer.gesture = null;
+  if (!g) return;
+  if (g.mode === 'pinch') {
+    viewer.scale = Math.min(VIEWER_MAX_ZOOM, Math.max(1, viewer.scale));
+    clampViewer();
+    paintViewer(true);
+    return;
+  }
+  if (g.mode === 'none') {
+    if (!lifted) return;
+    // Двойное нажатие увеличивает в этом месте, а увеличенный снимок возвращает целиком.
+    const last = viewer.lastTap;
+    if (last && e.timeStamp - last.at < VIEWER_DOUBLE_MS && Math.hypot(g.start.x - last.x, g.start.y - last.y) < 30) {
+      viewer.lastTap = null;
+      viewerToggleZoom(g.start.x, g.start.y);
+    } else viewer.lastTap = { at: e.timeStamp, x: g.start.x, y: g.start.y };
+    return;
+  }
+  if (g.mode === 'pan' || g.mode === 'still') return;
+  const quick = e.timeStamp - g.startAt < VIEWER_FLICK_MS || Math.abs(g.speed) > VIEWER_FLICK_SPEED;
+  if (g.mode === 'next') {
+    const pull = -viewer.ox;
+    const go = lifted && viewer.index < viewer.items.length - 1 && g.speed <= 0 &&
+      (pull > window.innerWidth * VIEWER_NEXT_SHARE || (pull > VIEWER_FLICK_PX && quick));
+    if (go) showViewerPhoto(viewer.index + 1);
+    else setViewerShift(0, 0, true);
+    return;
+  }
+  const pull = Math.max(viewer.ox, viewer.oy);
+  if (lifted && g.speed >= 0 && (pull > VIEWER_CLOSE_PX || (pull > VIEWER_FLICK_PX && quick))) closeViewer();
+  else setViewerShift(0, 0, true);
+}
+
+// После щипка оставшийся палец ничего не двигает, пока его не поднимут: жест уже закончен.
+$('viewer').addEventListener('touchend', e => releaseViewerGesture(e, true), { passive: true });
+$('viewer').addEventListener('touchcancel', e => releaseViewerGesture(e, false), { passive: true });
+
+// Safari на iPhone увеличивает щипком всю страницу, даже под окном: пока открыт просмотр, это выключено.
+['gesturestart', 'gesturechange'].forEach(type => document.addEventListener(type, e => {
+  if (!$('viewer').hidden) e.preventDefault();
+}));
+
+// Мышь (Mac, тесты): двойной щелчок — то же, что двойное нажатие. После касания он не нужен: его уже обработал touchend.
+$('vw-stage').addEventListener('dblclick', e => {
+  if (Date.now() - viewer.touchedAt < 800) return;
+  const p = stagePoint(e);
+  viewerToggleZoom(p.x, p.y);
+});
+$('vw-close').onclick = () => closeViewer();
+$('vw-prev').onclick = () => viewerStep(-1);
+$('vw-next').onclick = () => viewerStep(1);
+document.addEventListener('keydown', e => {
+  if ($('viewer').hidden) return;
+  if (e.key === 'Escape') closeViewer();
+  else if (e.key === 'ArrowLeft') viewerStep(-1);
+  else if (e.key === 'ArrowRight') viewerStep(1);
+});
+// Поворот телефона меняет поле просмотра: увеличение начинается заново.
+window.addEventListener('resize', () => {
+  if (!$('viewer').hidden) resetViewerZoom(false);
+});
+
+// По этому списку вечером сверяют чек: в строке название и сумма, под ними мелко «36 лист × 1 450».
+// Пять столбцов в ряд сливались в одно число и уезжали вбок.
+function renderItemsList(x) {
+  const rows = x.items.map(i =>
+    `<div class="pos"><span>${esc(keepUnit(i.name))}</span><span class="num">${money(i.sum)}</span><span class="pos-calc tnum">${String(i.qty).replace('.', ',')} ${esc(i.unit)} × ${money(i.price)}</span></div>`
+  ).join('');
+  return `<div class="pos-list">${rows}<div class="pos total"><span>Итого</span><span class="num">${money(x.amount)}</span></div></div>`;
+}
+
+async function openCard(id) {
   cardId = id;
   const x = await db.purchases.get(id);
   const [supplier, period, photos, history, repayments] = await Promise.all([
@@ -1263,48 +1779,69 @@ async function openCard(id, next = null) {
   ]);
   const ctx = history.length ? await auditContext(history) : null;
   releaseViewPhotos();
-  const shots = photos.map(p => ({ id: p.id, kind: p.kind, url: viewPhotoUrl(p.blob) }));
-  const receipts = shots.filter(p => p.kind === 'receipt');
-  const goods = shots.filter(p => p.kind === 'goods');
-  const supplierShots = shots.filter(p => p.kind === 'supplier');
+  const saved = photos.map(p => ({ id: p.id, kind: p.kind, url: viewPhotoUrl(p.blob) }));
+  const receipts = saved.filter(p => p.kind === 'receipt');
+  const goods = saved.filter(p => p.kind === 'goods');
+  const supplierShots = saved.filter(p => p.kind === 'supplier');
   const storno = x.status === 'storno';
   const editable = !storno && period.status === 'open';
   const service = x.type === 'service';
   // Деньги за закупку уже у поставщика: сторно и удаление только после удаления погашений.
   const locked = repayments.length > 0;
 
-  const badge = storno ? '<span class="tag bad">сторно</span>' : x.docType === 'none' ? '<span class="tag warn">нет документа</span>' : debtOf(x) ? '<span class="tag warn">в долг</span>' : '';
-  $('c-title').innerHTML = `Закупка <span class="num">№${pad3(x.no)}</span>`;
+  const repaid = sumAmounts(repayments);
+  // Непогашенный долг — то, зачем сюда пришли по цепочке «Должен → поставщик → закупка»:
+  // блок долга и «Погасить долг» сразу под данными, «Позиции» и «Изменить» ниже (по просьбе пользователя).
+  const debtOpen = debtOf(x) - repaid > 0;
+  const badge = storno ? '<span class="tag bad">сторно</span>'
+    : (x.docType === 'none' ? '<span class="tag warn">нет документа</span>' : '') + debtTag(x, repaid);
+  const no = pad3(x.no);
+  const actions = editable
+    ? `<div class="btn-row"><button class="btn${debtOpen ? '' : ' primary'}" type="button" id="c-items">Позиции</button><button class="btn" type="button" id="c-edit">Изменить</button></div><button class="btn full" type="button" id="c-repeat">Повторить закупку</button>`
+    : '';
+  const debtBlock = debtOf(x) ? renderDebtBlock(x, repayments) : '';
+  // Заголовок вида фото — только если такие снимки есть. Документ крупно: по нему вносят позиции, остальное миниатюрами.
+  // У снимка в открытом периоде есть id: его можно удалить из просмотра на весь экран.
+  const shots = (list, title, alt, caption, wide) => (list.length
+    ? `<div class="section-h"><h3>${title}</h3><span class="muted tnum">${list.length > 1 ? list.length : ''}</span></div>` +
+      (wide ? '' : '<div class="thumbs">') +
+      list.map((p, i) => viewShot({ url: p.url, alt: `${alt} ${i + 1}`, group: p.kind, caption, id: editable ? p.id : 0, wide })).join('') +
+      (wide ? '' : '</div>')
+    : '');
+  const addPhoto = (kind, label, aria) =>
+    `<label class="btn" for="c-add-${kind}">${label}</label><input class="file-input" type="file" id="c-add-${kind}" accept="image/*" multiple tabindex="-1" aria-label="${aria}">`;
+  $('c-title').innerHTML = `Закупка №<span class="num">${no}</span>`;
   $('c-body').innerHTML =
-    (next ? `<button class="btn primary full" type="button" id="c-next">Следующая без позиций: №${pad3(next.purchase.no)} (осталось ${next.left})</button>` : '') +
-    `<div class="row"><span class="amount-hero${storno ? ' muted struck' : ''}">${money(x.amount)} сом</span><span class="spacer"></span>${badge}</div>` +
+    `<div class="row"><span class="amount-hero${storno ? ' muted struck' : ''}">${money(x.amount)} сом</span><span class="spacer"></span><span class="badges">${badge}</span></div>` +
     (storno ? `<div class="note bad"><span><b>Сторнирована.</b> ${esc(x.stornoReason)}</span></div>` : '') +
     '<dl class="kv">' +
     kvRow('Дата', `<span class="tnum">${dFull(x.dt)}, ${x.dt.slice(11, 16)}</span>`) +
-    (purchaseTitle(x) ? kvRow(service ? 'Услуга' : 'Товар', esc(purchaseTitle(x))) : '') +
+    (purchaseTitle(x) ? kvRow(service ? 'Услуга' : 'Товар', esc(keepUnit(purchaseTitle(x)))) : '') +
     linkRow(service ? 'Исполнитель' : 'Поставщик', esc(supplier.name), `supplier:${supplier.id}`) +
-    (supplier.phone ? kvRow('Телефон', telLink(supplier.phone)) : '') +
+    (supplier.phone ? telRow(supplier.phone) : '') +
     (x.place ? kvRow('Базар', esc(x.place)) : '') +
     kvRow('Документ', DOC[x.docType]) +
     kvRow('Оплата', PAY[x.payment]) +
     linkRow('Период', esc(period.number), `period:${period.id}`) +
     (x.comment ? kvRow('Комментарий', esc(x.comment)) : '') +
     '</dl>' +
-    (editable ? '<div class="btn-row"><button class="btn primary" type="button" id="c-items">Позиции</button><button class="btn" type="button" id="c-edit">Изменить</button></div><button class="btn full" type="button" id="c-repeat">Повторить закупку</button>' : '') +
-    (debtOf(x) ? await renderDebtBlock(x, repayments) : '') +
+    (debtOpen ? debtBlock + actions : actions + debtBlock) +
     '<div class="section-h"><h3>Позиции</h3></div>' +
-    (x.items.length ? renderItemsTable(x) : '<div class="ph-none"><span>Позиции не внесены.</span></div>') +
-    '<div class="section-h"><h3>Фото документа</h3></div>' +
-    (receipts.length
-      ? receipts.map(p => shotHtml(p, `Фото документа №${pad3(x.no)}`, editable)).join('')
-      : `<div class="ph-none"><span>Фото не прикреплено. На бумажном документе должен стоять номер <b class="num">№${pad3(x.no)}</b>.</span></div>`) +
-    (editable ? '<label class="btn full" for="c-add-receipt">Добавить фото чека</label><input class="file-input" type="file" id="c-add-receipt" accept="image/*" multiple tabindex="-1" aria-label="Добавить фото чека">' : '') +
-    (goods.length || editable ? `<div class="section-h"><h3>${service ? 'Фото' : 'Фото товара'}</h3></div>` : '') +
-    goods.map(p => shotHtml(p, `Фото товара №${pad3(x.no)}`, editable)).join('') +
-    (editable ? `<label class="btn full" for="c-add-goods">${service ? 'Добавить фото' : 'Добавить фото товара'}</label><input class="file-input" type="file" id="c-add-goods" accept="image/*" multiple tabindex="-1" aria-label="Добавить фото товара">` : '') +
-    (supplierShots.length || editable ? `<div class="section-h"><h3>${service ? 'Фото исполнителя' : 'Фото поставщика'}</h3></div>` : '') +
-    supplierShots.map(p => shotHtml(p, `Фото поставщика, закупка №${pad3(x.no)}`, editable)).join('') +
-    (editable ? `<label class="btn full" for="c-add-supplier">${service ? 'Добавить фото исполнителя' : 'Добавить фото поставщика'}</label><input class="file-input" type="file" id="c-add-supplier" accept="image/*" multiple tabindex="-1" aria-label="Добавить фото поставщика">` : '') +
+    (x.items.length ? renderItemsList(x) : '<div class="ph-none"><span>Позиции не внесены.</span></div>') +
+    shots(receipts, 'Фото документа', 'Фото документа', `Документ №${no}`, true) +
+    (!receipts.length && !storno && x.docType !== 'none'
+      ? `<div class="ph-none"><span>Фото документа нет. На бумажном документе должен стоять номер <b class="tnum">№${no}</b>.</span></div>`
+      : '') +
+    shots(goods, service ? 'Фото' : 'Фото товара', service ? 'Фото' : 'Фото товара', service ? `Фото, закупка №${no}` : `Товар, закупка №${no}`, false) +
+    shots(supplierShots, service ? 'Фото исполнителя' : 'Фото поставщика', service ? 'Фото исполнителя' : 'Фото поставщика', `${supplier.name}, закупка №${no}`, false) +
+    // Одна строка кнопок вместо трёх во всю ширину. У услуги документ тоже бывает (накладная за доставку).
+    (editable
+      ? '<div class="field"><span class="label">Добавить фото</span><div class="add-photos">' +
+        addPhoto('receipt', 'Документ', 'Добавить фото документа') +
+        addPhoto('goods', service ? 'Фото' : 'Товар', service ? 'Добавить фото' : 'Добавить фото товара') +
+        addPhoto('supplier', service ? 'Исполнитель' : 'Поставщик', service ? 'Добавить фото исполнителя' : 'Добавить фото поставщика') +
+        '</div></div>'
+      : '') +
     (history.length
       ? `<div class="section-h"><h3>История изменений</h3></div><div class="list">${history.map(e => renderAudit(e, ctx, false)).join('')}</div>`
       : '') +
@@ -1316,24 +1853,11 @@ async function openCard(id, next = null) {
   if (editable) {
     $('c-items').onclick = () => openItems(id);
     $('c-edit').onclick = () => openEdit(id);
-    $('c-repeat').onclick = () => openNew({ type: x.type, goodsName: x.goodsName, supplierName: supplier.name });
+    $('c-repeat').onclick = () => drill(() => openNew({ type: x.type, goodsName: x.goodsName, supplierName: supplier.name }));
     if (!locked) $('c-st-open').onclick = () => openStorno(x);
     $('c-add-receipt').onchange = e => addCardPhotos(id, 'receipt', e.target);
     $('c-add-goods').onchange = e => addCardPhotos(id, 'goods', e.target);
     $('c-add-supplier').onchange = e => addCardPhotos(id, 'supplier', e.target);
-    $('c-body').querySelectorAll('[data-del-shot]').forEach(b => {
-      confirmTwice(b, 'Удалить это фото', 'Нажмите ещё раз: удалить фото', async () => {
-        await deletePhoto(Number(b.dataset.delShot));
-        await refreshCard(id);
-        toast('Фото удалено');
-      }, 'linkbtn bad');
-    });
-  }
-  if (next) {
-    $('c-next').onclick = () => {
-      cardId = next.purchase.id;
-      openItems(next.purchase.id);
-    };
   }
   if (period.status === 'open' && !locked) {
     confirmTwice($('c-delete'), 'Удалить запись', `Нажмите ещё раз: удалить №${pad3(x.no)} насовсем`, async () => {
@@ -1347,35 +1871,50 @@ async function openCard(id, next = null) {
 
 // Строка карточки, которая открывает связанный экран.
 const linkRow = (dt, dd, open) => `<div class="link" role="button" tabindex="0" data-open="${open}"><dt>${dt}</dt><dd>${dd}<span class="chev">›</span></dd></div>`;
-const telLink = phone => `<a href="tel:${esc(phone.replace(/[^\d+]/g, ''))}">${esc(phone)}</a>`;
+// Звонят с рынка одной рукой: вся строка — кнопка во всю ширину, справа номер и трубка.
+const PHONE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/></svg>';
+const telRow = phone => `<div class="link tel"><dt>Телефон</dt><dd><a href="tel:${esc(phone.replace(/[^\d+]/g, ''))}">${esc(phone)}${PHONE_ICON}</a></dd></div>`;
 
-// Сколько взято в долг, сколько отдано и чем. Погасить можно и в закрытом периоде закупки: деньги идут из текущего.
-async function renderDebtBlock(x, repayments) {
-  const repaid = sumAmounts(repayments);
-  const left = debtOf(x) - repaid;
+// Долг по порядку, в каком он складывается: сумма − оплачено сразу = взято в долг; взято − погашено = осталось.
+// Погасить можно и в закрытом периоде закупки: деньги идут из текущего.
+function renderDebtBlock(x, repayments) {
+  const debt = debtOf(x);
+  const left = debt - sumAmounts(repayments);
   const line = (label, value, cls) => sumRow(label, money(value), cls);
   return '<div class="section-h"><h3>Долг поставщику</h3></div>' +
     '<div class="sum">' +
-    line('Взято в долг', debtOf(x)) +
-    (x.paidNow ? line('Оплачено сразу', x.paidNow) : '') +
-    line('Погашено', repaid) +
+    // Без оплаты сразу сумма закупки и долг совпадают: строки «сумма» и «оплачено сразу 0» ничего бы не добавили.
+    (x.paidNow ? line('Сумма закупки', x.amount) + line('Оплачено сразу', x.paidNow) : '') +
+    line('Взято в долг', debt) +
+    line('Погашено', debt - left) +
     line(left ? 'Осталось отдать' : 'Долг погашен', left, 'total') +
     '</div>' +
-    (repayments.length ? `<div class="list">${sortOps(await repaymentOps(repayments)).map(renderOperation).join('')}</div>` : '') +
-    (left > 0 ? '<button class="btn primary full" type="button" id="c-repay">Погасить долг</button>' : '');
+    (left > 0 ? '<button class="btn primary full" type="button" id="c-repay">Погасить долг</button>' : '') +
+    (repayments.length
+      ? `<div class="list">${[...repayments].sort((a, b) => b.dt.localeCompare(a.dt) || b.id - a.id).map(renderCardRepayment).join('')}</div>`
+      : '');
 }
 
-function shotHtml(shot, alt, editable) {
-  const remove = editable ? `<button class="linkbtn bad" type="button" data-del-shot="${shot.id}"></button>` : '';
-  return `<img class="photo-full" src="${shot.url}" alt="${alt}" loading="lazy" decoding="async">${remove}`;
-}
+// Поставщик и номер у погашения — этой же закупки: в её карточке строка только с датой, способом и суммой.
+const renderCardRepayment = r =>
+  `<button class="item" type="button" data-open="repayment:${r.id}"><span class="no">${dShort(r.dt)}</span><span class="body"><span class="t">Погашение${methodTag(r.method)}</span>${r.comment ? `<span class="s">${esc(r.comment)}</span>` : ''}</span><span class="a">−${money(r.amount)}</span></button>`;
 
 // Сжатие занимает время: человек мог уже уйти с этой карточки.
+// Фото смотрят, пока добавленные сжимаются: просмотр после перерисовки открывается снова на том же снимке.
 async function refreshCard(id) {
   if (currentView !== 'card' || cardId !== id) return;
   const y = window.scrollY;
+  const seen = !$('viewer').hidden && viewer.items[viewer.index];
+  const keep = seen ? { group: seen.group, id: seen.id, index: viewer.index } : null;
   await openCard(id);
   window.scrollTo(0, y);
+  if (!keep || currentView !== 'card') return;
+  const shots = [...$('c-body').querySelectorAll(`[data-view="${keep.group}"]`)];
+  if (!shots.length) return;
+  const items = viewerItems(shots);
+  const found = keep.id ? items.findIndex(x => x.id === keep.id) : -1;
+  const at = found >= 0 ? found : Math.min(keep.index, items.length - 1);
+  openViewer(items, at, shots[at]);
 }
 
 async function addCardPhotos(id, kind, input) {
@@ -1489,9 +2028,9 @@ function updateItemSuggest(row) {
 
 async function openItems(id) {
   const purchase = await db.purchases.get(id);
-  const [sum, receipt, history, repaid] = await Promise.all([
+  const [sum, receipts, history, repaid] = await Promise.all([
     db.periods.get(purchase.periodId).then(periodSummary),
-    db.photos.where('purchaseId').equals(id).filter(p => p.kind === 'receipt').first(),
+    db.photos.where('purchaseId').equals(id).filter(p => p.kind === 'receipt').toArray(),
     getHintHistory(),
     repaidFor(id),
   ]);
@@ -1500,9 +2039,11 @@ async function openItems(id) {
   itemsForm.balance = sum.balance;
   itemsForm.repaid = repaid;
   itemsForm.known = knownItems(history);
-  $('i-no').textContent = '№' + pad3(purchase.no);
-  $('i-receipt').hidden = !receipt;
-  $('i-receipt-img').src = receipt ? viewPhotoUrl(receipt.blob) : '';
+  $('i-no').innerHTML = noMark(purchase.no);
+  // Все страницы документа миниатюрами: вторую страницу накладной тоже видно, а читают чек на весь экран.
+  $('i-receipt').hidden = !receipts.length;
+  $('i-receipt-list').innerHTML = receipts.map((p, i) =>
+    viewShot({ url: viewPhotoUrl(p.blob), alt: `Фото документа ${i + 1}`, group: 'receipt', caption: `Документ №${pad3(purchase.no)}` })).join('');
   $('i-rows').innerHTML = '';
   const firstRow = { name: purchase.goodsName, unit: purchase.type === 'service' ? 'услуга' : 'шт' };
   (purchase.items.length ? purchase.items : [firstRow]).forEach(addItemRow);
@@ -1517,10 +2058,14 @@ function addItemRow(item) {
   row.innerHTML =
     '<input class="input i-name" placeholder="Наименование, например Арматура d12" aria-label="Наименование" autocomplete="off" autocorrect="off" spellcheck="false">' +
     '<div class="suggest" data-suggest></div>' +
-    `<div class="igrid"><select class="input i-unit" aria-label="Единица">${UNITS.map(u => `<option>${u}</option>`).join('')}</select>` +
-    '<input class="input i-qty" inputmode="decimal" placeholder="Кол-во" aria-label="Количество" autocomplete="off">' +
-    '<input class="input i-price" inputmode="decimal" placeholder="Цена" aria-label="Цена" autocomplete="off"></div>' +
-    '<div class="ifoot"><span class="muted">Сумма: <b class="num" data-sum>0</b> сом</span><button class="linkbtn bad" type="button" data-del>Удалить</button></div>';
+    // Подписи над полями не исчезают после ввода: «4» и «2 100» не перепутать. Цена — за единицу, а не итог строки чека.
+    // Единица последней: её обычно ставит подсказка, а стрелки клавиатуры ведут от названия к количеству и цене.
+    '<div class="igrid">' +
+    '<label class="ifield"><span>Кол-во</span><input class="input i-qty" inputmode="decimal" autocomplete="off"></label>' +
+    '<label class="ifield"><span>Цена за ед., сом</span><input class="input i-price" inputmode="decimal" autocomplete="off"></label>' +
+    `<label class="ifield"><span>Ед.</span><select class="input i-unit">${UNITS.map(u => `<option>${u}</option>`).join('')}</select></label>` +
+    '</div>' +
+    '<div class="ifoot"><span class="muted">Сумма: <b class="tnum" data-sum>0</b> сом</span><button class="linkbtn bad" type="button" data-del>Удалить</button></div>';
   if (item) row.querySelector('.i-name').value = item.name;
   if (item && item.unit) row.querySelector('.i-unit').value = item.unit;
   if (item && item.qty) {
@@ -1560,10 +2105,10 @@ function updateItemsTotals() {
   const balance = onDebt ? itemsForm.balance : itemsForm.balance - diff;
   const notes = [];
   if (total && diff) {
-    notes.push(`<div class="note warn"><span>Сумма закупки <b class="num">${money(amount)} сом</b>, по позициям <b class="num">${money(total)} сом</b>. Разница <b class="num">${diff > 0 ? '+' : ''}${money(diff)} сом</b>${onDebt ? ', на столько изменится долг поставщику' : ''}.</span></div>`);
-    if (balance < 0 && diff > 0) notes.push(`<div class="note bad"><span>Перерасход составит <b class="num">${money(-balance)} сом</b>.</span></div>`);
+    notes.push(`<div class="note warn"><span>Сумма закупки <b class="tnum">${money(amount)} сом</b>, по позициям <b class="tnum">${money(total)} сом</b>. Разница <b class="tnum">${diff > 0 ? '+' : ''}${money(diff)} сом</b>${onDebt ? ', на столько изменится долг поставщику' : ''}.</span></div>`);
+    if (balance < 0 && diff > 0) notes.push(`<div class="note bad"><span>Перерасход составит <b class="tnum">${money(-balance)} сом</b>.</span></div>`);
   }
-  $('i-total').textContent = `${money(total)} сом`;
+  $('i-total').innerHTML = som(total);
   $('i-notes').innerHTML = notes.join('');
 }
 
@@ -1633,7 +2178,7 @@ async function submitItems() {
     itemsForm.saving = false;
     $('i-save').disabled = false;
   }
-  await openCard(id, await nextWithoutItems(itemsForm.purchase));
+  await openCard(id);
   toast('Позиции сохранены');
 }
 
@@ -1710,9 +2255,10 @@ async function openSearch(fresh = false) {
   }
   show('search');
   if (fresh) $('q-input').focus();
-  let purchases, suppliers;
+  let purchases, suppliers, repaid;
   try {
     [purchases, suppliers] = await Promise.all([db.purchases.toArray(), db.suppliers.toArray()]);
+    repaid = await repaidByPurchase(purchases);
   } catch (err) {
     console.error(err);
     if (load === search.load) $('q-hint').textContent = 'Не удалось прочитать закупки. Откройте поиск ещё раз.';
@@ -1722,11 +2268,11 @@ async function openSearch(fresh = false) {
   const byId = new Map(suppliers.map(s => [s.id, s]));
   // Новые по дате первыми, а не по id: архив возвращает старые закупки с новыми id.
   purchases.sort((a, b) => b.dt.localeCompare(a.dt) || b.id - a.id);
-  search.entries = purchases.map(p => searchEntry(p, byId.get(p.supplierId)));
+  search.entries = purchases.map(p => searchEntry({ ...p, repaid: repaid.get(p.id) || 0 }, byId.get(p.supplierId)));
   renderSearch();
 }
 
-$('b-search').onclick = () => openSearch(true);
+$('b-search').onclick = () => drill(() => openSearch(true));
 $('q-input').addEventListener('input', () => {
   search.extra = 0;
   renderSearch();
@@ -1741,8 +2287,8 @@ $('q-more').onclick = () => {
 // build() каждый раз читает базу заново: после правки в карточке «Назад» покажет свежий список.
 async function openList(build) {
   const { title, body, bind } = await build();
-  $('ls-title').textContent = title;
-  $('ls-body').innerHTML = body;
+  setTopTitle($('ls-title'), title);
+  $('ls-body').innerHTML = fullName(title) + body;
   if (bind) bind();
   show('list', () => openList(build));
 }
@@ -1751,7 +2297,7 @@ const countLabel = (n, one, few, many) => `${n} ${plural(n, one, few, many)}`;
 
 function listBody({ sub, total, lines = [], ops, empty, after = '' }) {
   const line = ([label, value, cls]) => sumRow(label, value, cls);
-  const totalRow = total === undefined ? [] : [['Итого', `${money(total)} сом`, 'total']];
+  const totalRow = total === undefined ? [] : [['Итого', som(total), 'total']];
   return (sub ? `<p class="muted hint">${sub}</p>` : '') +
     (lines.length || totalRow.length ? `<div class="sum">${[...lines, ...totalRow].map(line).join('')}</div>` : '') +
     after +
@@ -1766,19 +2312,22 @@ async function periodData(periodId) {
 }
 
 // Закупки периода по условию: строки «в т.ч.» расчёта и плашки.
-const periodPurchases = (title, filter, empty, withStorno = false) => periodId => async () => {
+// part: 'debt' — итог и строки по части в долг, как цифра «взято в долг», которую нажали.
+const periodPurchases = (title, filter, empty, { withStorno = false, part = '' } = {}) => periodId => async () => {
   const { period, sum } = await periodData(periodId);
   const list = sum.purchases.filter(p => (withStorno || p.status === 'active') && filter(p));
   return {
     title,
     body: listBody({
       sub: `${periodLabel(period)} · ${countLabel(list.length, 'закупка', 'закупки', 'закупок')}`,
-      total: sumAmounts(list),
-      ops: sortOps(await purchaseOps(list)),
+      total: part === 'debt' ? sumDebts(list) : sumAmounts(list),
+      ops: sortOps(withPart(await purchaseOps(list), part)),
       empty,
     }),
   };
 };
+
+const withPart = (ops, part) => ops.map(op => ({ ...op, part }));
 
 const advancesList = periodId => async () => {
   const { period, sum } = await periodData(periodId);
@@ -1842,15 +2391,25 @@ const spentList = periodId => async () => {
       sub: periodLabel(period),
       lines,
       total: sum.spent,
-      ops: sortOps([...await purchaseOps(active), ...await repaymentOps(sum.repayments)]),
+      // У закупки в долг строка показывает только оплаченное сразу: так строки складываются в итог.
+      ops: sortOps([...withPart(await purchaseOps(active), 'spent'), ...await repaymentOps(sum.repayments)]),
       empty: 'Расходов в этом периоде нет.',
     }),
   };
 };
 
 // Кому и сколько должен, по всем периодам. Дальше — поставщик и его закупки в долг.
-const debtsList = () => async () => {
-  const [debts, names] = await Promise.all([getDebts(), supplierNames()]);
+// С датой — долг на тот день (строка «Долг поставщикам на …» в Итогах закрытого периода): тогда списком
+// идут сами закупки, потому что страница поставщика показывает долг на сегодня и цифры бы разошлись.
+const debtsList = (until = null) => async () => {
+  const [debts, names] = await Promise.all([getDebts(until), supplierNames()]);
+  const hint = '<p class="muted hint">Товар взят в долг. Долг не входит в остаток аванса: из аванса уходят только погашения.</p>';
+  if (until) return {
+    title: `Долг на ${dFull(until)}`,
+    body: hint +
+      (debts.length ? `<div class="sum"><div class="total"><span>Всего долг</span><span class="v">${som(sumLeft(debts))}</span></div></div>` : '') +
+      `<div class="list">${debts.length ? debts.map(d => renderDebtRow(d, names.get(d.supplierId))).join('') : '<div class="empty">Долгов на этот день не было.</div>'}</div>`,
+  };
   const bySupplier = new Map();
   debts.forEach(d => {
     const row = bySupplier.get(d.supplierId) || { id: d.supplierId, name: names.get(d.supplierId), left: 0, count: 0 };
@@ -1862,8 +2421,8 @@ const debtsList = () => async () => {
   const total = sumLeft(debts);
   return {
     title: 'Кому должен',
-    body: '<p class="muted hint">Товар взят в долг. Долг не входит в остаток аванса: из аванса уходят только погашения.</p>' +
-      (rows.length ? `<div class="sum"><div class="total"><span>Всего долг</span><span class="v">${money(total)} сом</span></div></div>` : '') +
+    body: hint +
+      (rows.length ? `<div class="sum"><div class="total"><span>Всего долг</span><span class="v">${som(total)}</span></div></div>` : '') +
       `<div class="list">${rows.length
         ? rows.map(r => `<button class="item plain" type="button" data-open="supplier:${r.id}"><span class="body"><span class="t">${esc(r.name)}</span><span class="s">${countLabel(r.count, 'закупка', 'закупки', 'закупок')} в долг</span></span><span class="a">${money(r.left)}<span class="chev">›</span></span></button>`).join('')
         : '<div class="empty">Долгов нет.</div>'}</div>`,
@@ -1877,18 +2436,19 @@ const SUM_LISTS = {
   bought: periodPurchases('Закупки', () => true, 'Закупок в этом периоде нет.'),
   services: periodPurchases('Услуги', p => p.type === 'service', 'Услуг в этом периоде нет.'),
   noDoc: periodPurchases('Без документов', p => p.docType === 'none', 'Все закупки с документами.'),
-  onDebt: periodPurchases('Взято в долг', p => debtOf(p) > 0, 'В долг в этом периоде не брали.'),
-  storno: periodPurchases('Сторно', p => p.status === 'storno', 'Сторно в этом периоде нет.', true),
+  onDebt: periodPurchases('Взято в долг', p => debtOf(p) > 0, 'В долг в этом периоде не брали.', { part: 'debt' }),
+  storno: periodPurchases('Сторно', p => p.status === 'storno', 'Сторно в этом периоде нет.', { withStorno: true }),
   repaid: repaymentsList,
   returned: returnsList,
-  debts: debtsList,
+  debts: () => debtsList(),   // на сегодня: плашка передаёт номер периода, а не дату
 };
 
 /* Поставщик: контакты, долг, все закупки и снимки */
 
-function renderDebtRow(d) {
+// Строка «в долг …, погашено …» переносится: многоточие не должно резать число на узком экране.
+function renderDebtRow(d, who = '') {
   const repaid = d.repaid ? `, погашено ${money(d.repaid)}` : '';
-  return `<button class="item" type="button" data-open="card:${d.id}"><span class="no">№${pad3(d.no)}<br>${dShort(d.dt)}</span><span class="body"><span class="t">${esc(purchaseTitle(d))}</span><span class="s">в долг ${money(debtOf(d))}${repaid}</span></span><span class="a">${money(d.left)}</span></button>`;
+  return `<button class="item" type="button" data-open="card:${d.id}">${noCell(d.no, d.dt)}<span class="body"><span class="t">${esc(keepUnit(purchaseTitle(d)))}</span><span class="s wrap">${who ? `${esc(who)} · ` : ''}в долг ${money(debtOf(d))}${repaid}</span></span><span class="a">${money(d.left)}</span></button>`;
 }
 
 async function openSupplier(id) {
@@ -1904,17 +2464,18 @@ async function openSupplier(id) {
   const left = sumLeft(own);
   const active = purchases.filter(p => p.status === 'active');
   releaseViewPhotos();
-  $('sp-title').textContent = supplier.name;
+  setTopTitle($('sp-title'), supplier.name);
   $('sp-body').innerHTML =
+    fullName(supplier.name) +
     '<dl class="kv">' +
-    (supplier.phone ? kvRow('Телефон', telLink(supplier.phone)) : '') +
+    (supplier.phone ? telRow(supplier.phone) : '') +
     (supplier.place ? kvRow('Базар', esc(supplier.place)) : '') +
     kvRow('Закупки', `${active.length} на ${money(sumAmounts(active))} сом`) +
     (supplier.comment ? kvRow('Комментарий', esc(supplier.comment)) : '') +
     (supplier.archived ? kvRow('В архиве', 'да') : '') +
     '</dl>' +
     (left
-      ? `<div class="section-h"><h3>Должен</h3><span class="num">${money(left)} сом</span></div>` +
+      ? `<div class="section-h"><h3>Должен</h3><span class="num">${som(left)}</span></div>` +
         `<div class="list">${own.map(renderDebtRow).join('')}</div>` +
         '<button class="btn primary full" type="button" id="sp-repay">Погасить долг</button>'
       : '') +
@@ -1923,11 +2484,13 @@ async function openSupplier(id) {
     (finds.length
       ? `<div class="section-h"><h3>В базе</h3><span class="muted tnum">${finds.length}</span></div><div class="list">${finds.map(renderFindRow).join('')}</div>`
       : '') +
+    // Миниатюрами в ряд: три снимка во всю ширину занимали тысячу пикселей. Подпись видна на весь экран.
     (shots.length
-      ? '<div class="section-h"><h3>Фото поставщика</h3></div>' + shots.map(({ blob, at, purchase }) => {
-        const caption = purchase ? `Закупка №${pad3(purchase.no)}, ${dFull(at)}` : `Снято ${dFull(at)}`;
-        return `<img class="photo-full" src="${viewPhotoUrl(blob)}" alt="Фото поставщика. ${caption}" loading="lazy" decoding="async"><p class="muted hint">${caption}</p>`;
-      }).join('')
+      ? `<div class="section-h"><h3>Фото поставщика</h3><span class="muted tnum">${shots.length}</span></div><div class="thumbs">` +
+        shots.map(({ blob, at, purchase }, i) => {
+          const caption = purchase ? `Закупка №${pad3(purchase.no)}, ${dFull(at)}` : `Снято ${dFull(at)}`;
+          return viewShot({ url: viewPhotoUrl(blob), alt: `Фото поставщика ${i + 1}`, group: 'supplier', caption });
+        }).join('') + '</div>'
       : '') +
     '<button class="btn full" type="button" id="sp-find">Записать товар этой точки</button>' +
     '<button class="btn full" type="button" id="sp-edit">Изменить данные поставщика</button>';
@@ -1945,19 +2508,22 @@ const base = { entries: [], last: null, shown: BASE_PAGE };
 // Купленное в базе помечено: товар — «куплено», услуга — «услуга». Записанное вручную — без метки.
 const boughtTag = type => (type === 'service' ? '<span class="tag adv">услуга</span>' : '<span class="tag good">куплено</span>');
 
+// Базар первым: по нему решают, куда ехать, и многоточие должно съедать длинное имя точки, а не его.
 // На странице поставщика точка не повторяется: там у строки только базар.
+const whereLine = x => [x.place, x.supplierName].filter(Boolean).map(esc).join(' · ');
+
 function renderFindRow(f) {
-  const where = [f.supplierName, f.place].filter(Boolean).map(esc).join(' · ');
+  const where = whereLine(f);
   const tags = (f.src ? boughtTag(f.type) : '') + (f.shot ? '<span class="tag adv">фото</span>' : '');
   const price = f.price ? `${money(f.price)}${f.unit ? `<small>за ${esc(f.unit)}</small>` : ''}` : '';
-  return `<button class="item" type="button" data-open="find:${f.id}"><span class="no">${dShort(f.at)}</span><span class="body"><span class="t">${esc(f.name)}</span><span class="s">${tags}${tags && where ? ' ' : ''}${where}</span></span><span class="a">${price}</span></button>`;
+  return `<button class="item" type="button" data-open="find:${f.id}"><span class="no">${dShort(f.at)}</span><span class="body"><span class="t">${esc(keepUnit(f.name))}</span><span class="s">${tags}${tags && where ? ' ' : ''}${where}</span></span><span class="a">${price}</span></button>`;
 }
 
 // Купленный товар ведёт в карточку своей закупки.
 function renderBoughtRow(b) {
-  const where = [b.supplierName, b.place].filter(Boolean).map(esc).join(' · ');
+  const where = whereLine(b);
   const price = b.total === undefined ? `${money(b.price)}<small>за ${esc(b.unit)}</small>` : `${money(b.total)}<small>всего</small>`;
-  return `<button class="item" type="button" data-open="card:${b.purchaseId}"><span class="no">№${pad3(b.no)}<br>${dShort(b.at)}</span><span class="body"><span class="t">${esc(b.name)}</span><span class="s">${boughtTag(b.type)} ${where}</span></span><span class="a">${price}</span></button>`;
+  return `<button class="item" type="button" data-open="card:${b.purchaseId}">${noCell(b.no, b.at)}<span class="body"><span class="t">${esc(keepUnit(b.name))}</span><span class="s">${boughtTag(b.type)} ${where}</span></span><span class="a">${price}</span></button>`;
 }
 
 const renderBaseRow = e => (e.find ? renderFindRow(e.find) : renderBoughtRow(e.bought));
@@ -2014,7 +2580,7 @@ function renderBaseList() {
   $('bs-hint').textContent = query.trim() ? `Найдено: ${found.length}` : '';
   $('bs-list').innerHTML = found.length
     ? shown.map(renderBaseRow).join('')
-    : `<div class="empty">${base.entries.length ? 'В базе такого нет.' : 'База пока пуста. Сюда попадает всё купленное, а то, что увидели на базаре, можно записать кнопкой выше.'}</div>`;
+    : `<div class="empty">${base.entries.length ? 'В базе такого нет.' : 'База пока пуста. Сюда попадает всё купленное, а то, что увидели на базаре, можно записать кнопкой «Записать товар» внизу.'}</div>`;
   showMoreButton($('bs-more'), found.length - shown.length, BASE_PAGE);
 }
 
@@ -2043,12 +2609,13 @@ async function openFind(id) {
   if (!x) return showBase();
   const [point, photos] = await Promise.all([db.suppliers.get(x.supplierId), db.findPhotos.where('findId').equals(id).toArray()]);
   releaseViewPhotos();
-  $('fd-title').textContent = x.name;
+  setTopTitle($('fd-title'), x.name);
   $('fd-body').innerHTML =
+    fullName(x.name) +
     (x.price ? `<div class="row"><span class="amount-hero">${money(x.price)} сом</span>${x.unit ? `<span class="muted">за ${esc(x.unit)}</span>` : ''}</div>` : '') +
     '<dl class="kv">' +
     (point ? linkRow('Точка', esc(point.name), `supplier:${point.id}`) : '') +
-    (point && point.phone ? kvRow('Телефон', telLink(point.phone)) : '') +
+    (point && point.phone ? telRow(point.phone) : '') +
     (x.place ? kvRow('Базар', esc(x.place)) : '') +
     kvRow(x.src ? (x.type === 'service' ? 'Заказано' : 'Куплено') : 'Записано', `<span class="tnum">${dFull(x.at)}</span>`) +
     (x.changed ? kvRow('Изменено', `<span class="tnum">${dFull(x.changed)}</span>`) : '') +
@@ -2057,10 +2624,11 @@ async function openFind(id) {
     `<div class="btn-row"><button class="btn primary" type="button" id="fd-buy">${x.type === 'service' ? 'Заказать' : 'Купить'}</button><button class="btn" type="button" id="fd-edit">Изменить</button></div>` +
     (point ? '<button class="btn full" type="button" id="fd-same">Ещё товар у этой точки</button>' : '') +
     (photos.length
-      ? '<div class="section-h"><h3>Фото</h3></div>' + photos.map((p, i) => `<img class="photo-full" src="${viewPhotoUrl(p.blob)}" alt="${esc(x.name)}, фото ${i + 1}" loading="lazy" decoding="async">`).join('')
+      ? '<div class="section-h"><h3>Фото</h3></div>' + photos.map((p, i) => viewShot({ url: viewPhotoUrl(p.blob), alt: `${x.name}, фото ${i + 1}`, group: 'find', caption: x.name, wide: true })).join('')
       : '') +
     '<button class="btn danger full" type="button" id="fd-delete"></button>';
-  $('fd-buy').onclick = () => openNew({ type: x.type || 'goods', goodsName: x.name, supplierName: point ? point.name : '', place: x.place });
+  // «Назад» из закупки возвращает к этой карточке и на то же место списка Базы.
+  $('fd-buy').onclick = () => drill(() => openNew({ type: x.type || 'goods', goodsName: x.name, supplierName: point ? point.name : '', place: x.place }));
   $('fd-edit').onclick = () => drill(() => openFindForm({ edit: x }));
   // Без перехода вглубь: после сохранения «Назад» ведёт туда, откуда открыли эту карточку.
   if (point) $('fd-same').onclick = () => openFindForm({ point: { supplierName: point.name, place: x.place } });
@@ -2093,7 +2661,7 @@ const findForm = {
 
 function renderFindShots() {
   $('ff-list').innerHTML = findForm.shots.map((p, i) =>
-    `<span class="thumb"><img src="${p.url}" alt="Фото ${i + 1}"><button type="button" data-index="${i}" aria-label="Удалить фото ${i + 1}"><span>×</span></button></span>`
+    `<span class="thumb"><img src="${p.url}" alt="Фото ${i + 1}" data-view="ff"><button type="button" data-index="${i}" aria-label="Удалить фото ${i + 1}"><span>×</span></button></span>`
   ).join('');
   $('ff-photo-title').textContent = findForm.shots.length ? 'Добавить ещё фото' : 'Сфотографировать';
 }
@@ -2139,6 +2707,7 @@ function dropPointPhone() {
 function pickPoint(name) {
   dropPointPhone();
   $('ff-point').value = name;
+  growField($('ff-point'));
   applyPointDefaults(name);
   updateFindSuggest();
 }
@@ -2238,6 +2807,7 @@ $('ff-name-suggest').addEventListener('click', e => {
   const b = e.target.closest('[data-value]');
   if (!b) return;
   $('ff-name').value = b.dataset.value;
+  growField($('ff-name'));
   updateFindSuggest();
 });
 $('ff-point-suggest').addEventListener('click', e => {
@@ -2348,8 +2918,8 @@ async function openRepay(purchaseIds) {
   const suppliers = [...new Set(debts.map(d => names.get(d.supplierId)))];
   $('p-sum').innerHTML =
     `<div><span>${suppliers.length > 1 ? 'Поставщики' : 'Поставщик'}</span><span>${esc(suppliers.join(', '))}</span></div>` +
-    `<div><span>${debts.length > 1 ? `Закупки (${debts.length})` : 'Закупка'}</span><span class="num">${debts.map(d => '№' + pad3(d.no)).join(', ')}</span></div>` +
-    `<div class="total"><span>Осталось отдать</span><span class="v">${money(repay.left)} сом</span></div>`;
+    `<div><span>${debts.length > 1 ? `Закупки (${debts.length})` : 'Закупка'}</span><span class="tnum">${debts.map(d => '№' + pad3(d.no)).join(', ')}</span></div>` +
+    `<div class="total"><span>Осталось отдать</span><span class="v">${som(repay.left)}</span></div>`;
   $('p-amount').value = money(repay.left);
   $('p-comment').value = '';
   [$('p-date').min, $('p-date').max] = repay.range;
@@ -2364,9 +2934,9 @@ async function openRepay(purchaseIds) {
 function updateRepayNote() {
   const amount = parseMoney($('p-amount').value) || 0;
   $('p-over').innerHTML = amount > repay.left
-    ? `<div class="note bad"><span>Это больше долга. Отдать осталось <b class="num">${money(repay.left)} сом</b>.</span></div>`
+    ? `<div class="note bad"><span>Это больше долга. Отдать осталось <b class="tnum">${money(repay.left)} сом</b>.</span></div>`
     : amount > repay.balance
-      ? `<div class="note bad"><span>Сумма больше остатка аванса. Перерасход составит <b class="num">${money(amount - Math.max(repay.balance, 0))} сом</b>, сохранить можно.</span></div>`
+      ? `<div class="note bad"><span>Сумма больше остатка аванса. Перерасход составит <b class="tnum">${money(amount - Math.max(repay.balance, 0))} сом</b>, сохранить можно.</span></div>`
       : '';
 }
 
@@ -2413,36 +2983,54 @@ function downloadFile(file) {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
-// Safari разрешает «Поделиться» только сразу после нажатия. Если файл собирался дольше, просим ещё одно.
-function offerFile(file) {
-  if (ANDROID && !$('ready').hidden) $('ready-close').click();
+// Safari разрешает «Поделиться» только сразу после нажатия. Если файлы собирались дольше, просим ещё одно.
+// opts.label(files) — подпись окна, когда файлов несколько: имена у них длинные и одинаковые в хвосте.
+// opts.waiting() — окно открылось: кнопка, которой собирали файлы, может сказать, что они ждут внизу.
+// «Закрыть» есть везде: окно закрывает нижние строки экрана, и убрать его иначе можно было только через «Поделиться».
+// opts.view и opts.period — экран и период, где начали собирать: если человек ушёл, пока файлы собирались,
+// окно не появляется на чужом экране (файлы оттуда всё равно выбросило бы при возврате).
+function offerFiles(files, opts) {
+  if (opts.view && currentView !== opts.view) return Promise.resolve(false);
+  if (!$('ready').hidden) $('ready-close').click();
   return new Promise(resolve => {
-    $('ready-name').textContent = `Файл готов: ${file.name}`;
+    $('ready-name').textContent = opts.label ? opts.label(files) : `Файл готов: ${files[0].name}`;
+    $('ready-send').textContent = files.length > 1 ? 'Отправить файлы' : 'Отправить файл';
     $('ready').hidden = false;
-    $('ready-close').hidden = !ANDROID;
+    readyView = currentView;
+    readyPeriod = opts.period || null;
+    if (opts.waiting) opts.waiting(files);
     $('ready-close').onclick = () => {
       $('ready').hidden = true;
       resolve(false);
     };
     $('ready-send').onclick = async () => {
       $('ready').hidden = true;
-      resolve(await deliverFile(file, true));
+      resolve(await deliverFiles(files, { ...opts, retried: true }));
     };
   });
 }
 
-function saveToDownloads(file) {
-  downloadFile(file);
-  toast(`Файл сохранён в «Загрузки»: ${file.name}. Отправьте его оттуда.`, 8000);
+function saveToDownloads(files) {
+  files.forEach(downloadFile);
+  const names = files.map(f => f.name).join(', ');
+  toast(files.length > 1 ? `Файлы сохранены в «Загрузки»: ${names}. Отправьте их оттуда.` : `Файл сохранён в «Загрузки»: ${names}. Отправьте его оттуда.`, 8000);
   return true;
 }
 
-// true, если файл передан. Отмена в окне «Поделиться» — не ошибка, а false.
-async function deliverFile(file, retried = false) {
-  if (ANDROID && ANDROID_NO_SHARE.test(file.name)) return saveToDownloads(file);
-  const data = { files: [file], title: file.name };
+// true, если файлы переданы. Отмена в окне «Поделиться» — не ошибка, а false.
+// Несколько файлов уходят одним окном: бухгалтеру их отправляют за один раз.
+async function deliverFiles(files, opts = {}) {
+  let rest = files;
+  if (ANDROID) {
+    // Как и по одному: .xlsx и .zip — в «Загрузки», остальное — в «Поделиться».
+    const saved = files.filter(f => ANDROID_NO_SHARE.test(f.name));
+    if (saved.length) saveToDownloads(saved);
+    rest = files.filter(f => !saved.includes(f));
+    if (!rest.length) return true;
+  }
+  const data = { files: rest, title: opts.title || rest[0].name };
   if (!navigator.canShare || !navigator.canShare(data)) {
-    downloadFile(file);
+    rest.forEach(downloadFile);
     return true;
   }
   try {
@@ -2450,17 +3038,20 @@ async function deliverFile(file, retried = false) {
     return true;
   } catch (err) {
     if (err.name === 'AbortError') return false;
-    if (err.name === 'NotAllowedError') return ANDROID && retried ? saveToDownloads(file) : offerFile(file);
+    if (err.name === 'NotAllowedError') return ANDROID && opts.retried ? saveToDownloads(rest) : offerFiles(rest, opts);
     throw err;
   }
 }
 
+const deliverFile = (file, opts) => deliverFiles([file], opts);
+
 async function exportFile(button, build) {
   if (button.disabled) return;
   button.disabled = true;
+  const where = { view: currentView, period: report && report.period.id };
   try {
     const file = await build();
-    if (file) await deliverFile(file);
+    if (file) await deliverFile(file, where);
     else toast('Фото документов в этом периоде нет.');
   } catch (err) {
     console.error(err);
@@ -2470,8 +3061,44 @@ async function exportFile(button, build) {
   }
 }
 
+// Бухгалтерии каждый раз нужны все файлы: они собираются подряд и уходят одним окном «Поделиться»,
+// а не тремя кнопками и тремя выборами контакта (по просьбе пользователя). Без фото документов — без фото-PDF.
+const SEND_LABEL = 'Отправить бухгалтерии';
+
+async function sendAll(button) {
+  if (button.disabled) return;
+  const r = report;
+  const view = currentView;
+  button.disabled = true;
+  const names = new Map();
+  try {
+    for (const [name, build] of [['Excel', reportXlsx], ['PDF', reportPdf], ['фото документов', photosPdf]]) {
+      button.textContent = `Собираю ${name}…`;
+      const file = await build(r);
+      if (file) names.set(file, name);
+    }
+    const noPhotos = names.size < 3 ? '. Фото документов в периоде нет.' : '';
+    button.textContent = 'Отправка…';
+    await deliverFiles([...names.keys()], {
+      title: `Авансовый отчёт ${r.period.number}`,
+      view,
+      period: r.period.id,
+      label: files => `${files.length > 1 ? 'Файлы готовы' : 'Файл готов'}: ${files.map(f => names.get(f)).join(', ')}${noPhotos}`,
+      // На iPhone сборка переживает нажатие, и файлы ждут в окне: «Отправка…» на серой кнопке выглядело бы как зависшая отправка.
+      waiting: files => { button.textContent = files.length > 1 ? 'Файлы готовы ↓' : 'Файл готов ↓'; },
+    });
+  } catch (err) {
+    console.error(err);
+    toast('Не удалось сформировать файлы. Попробуйте ещё раз.');
+  } finally {
+    button.disabled = false;
+    button.textContent = SEND_LABEL;
+  }
+}
+
 async function makeBackup() {
-  const delivered = await deliverFile(await buildBackup());
+  const view = currentView;
+  const delivered = await deliverFile(await buildBackup(), { view });
   if (delivered) await setSetting('lastBackupAt', nowLocal());
   return delivered;
 }
@@ -2492,12 +3119,6 @@ async function runBackup(button, onDone) {
 
 let report = null;
 let reportView = 'stats';
-
-// Длинный перечень номеров отодвигал бы графики за экран.
-function withoutItemsLabel(list) {
-  if (list.length <= 5) return list.map(p => '№' + pad3(p.no)).join(', ');
-  return `${list.length} ${plural(list.length, 'закупка', 'закупки', 'закупок')}`;
-}
 
 let topView = 'suppliers';
 
@@ -2564,8 +3185,8 @@ function renderSplit(stats) {
   const share = v => Math.max(Math.round(v * 100 / stats.spent), 1);
   return '<div class="stat"><h3>Товары и услуги</h3>' +
     `<div class="split" role="img" aria-label="Товары ${share(stats.goodsSum)}%, услуги ${share(stats.services)}%"><i class="a" style="flex:${stats.goodsSum}"></i><i class="b" style="flex:${stats.services}"></i></div>` +
-    `<div class="legend"><button type="button" data-type="goods"><i class="a"></i><span>Товары<span class="chev">›</span></span><span class="v">${money(stats.goodsSum)} · ${share(stats.goodsSum)}%</span></button>` +
-    `<button type="button" data-type="service"><i class="b"></i><span>Услуги<span class="chev">›</span></span><span class="v">${money(stats.services)} · ${share(stats.services)}%</span></button></div></div>`;
+    `<div class="legend"><button type="button" data-type="goods"><i class="a"></i><span>Товары<span class="chev">›</span></span><span class="v">${money(stats.goodsSum)}<span class="sans"> · ${share(stats.goodsSum)}%</span></span></button>` +
+    `<button type="button" data-type="service"><i class="b"></i><span>Услуги<span class="chev">›</span></span><span class="v">${money(stats.services)}<span class="sans"> · ${share(stats.services)}%</span></span></button></div></div>`;
 }
 
 function renderTopRows(rows) {
@@ -2744,17 +3365,24 @@ $('r-view').addEventListener('change', e => {
 });
 
 // Каждая строка расчёта раскрывается списком записей, из которых она сложилась.
+// Строка с нулём ничего не говорит и в приложении не показывается (по просьбе пользователя); выдано и
+// израсходовано — основа расчёта, они остаются и с нулём. В Excel и PDF строки прежние.
+const SUM_KEEP_ZERO = ['issued', 'bought', 'spent'];
+
 function renderReportSum(r) {
   const row = ({ key, label, value, sub, cls = '' }) =>
     `<button type="button" data-sum="${key}"><span>${sub ? `<span class="muted">${label}</span>` : label}</span><span class="v ${cls}">${money(value)}<span class="chev">›</span></span></button>`;
-  return settlementRows(r).map(row).join('') +
-    `<div class="total"><span>${balanceLabel(r)}</span><span class="v ${r.balance < 0 ? 'bad' : ''}">${money(Math.abs(r.balance))} сом</span></div>` +
-    (r.debtEnd ? row({ key: 'debts', label: debtEndLabel(r), value: r.debtEnd, cls: 'warn' }) : '');
+  return settlementRows(r).filter(x => x.value || SUM_KEEP_ZERO.includes(x.key)).map(row).join('') +
+    `<div class="total"><span>${balanceLabel(r)}</span><span class="v ${r.balance < 0 ? 'bad' : ''}">${som(Math.abs(r.balance))}</span></div>` +
+    (r.debtEnd ? row({ key: 'debtEnd', label: debtEndLabel(r), value: r.debtEnd, cls: 'warn' }) : '');
 }
 
+// Долг под остатком — на последний день отчёта, поэтому и список долгов открывается на этот день.
 $('r-sum').addEventListener('click', e => {
   const b = e.target.closest('[data-sum]');
-  if (b) drill(() => openList(SUM_LISTS[b.dataset.sum](report.period.id)));
+  if (!b) return;
+  const key = b.dataset.sum;
+  drill(() => openList(key === 'debtEnd' ? debtsList(report.period.closed ? report.end : null) : SUM_LISTS[key](report.period.id)));
 });
 
 let reportPeriod = null;   // период, который сейчас нарисован в Отчёте
@@ -2782,28 +3410,25 @@ async function renderReport(periodId) {
 
   const notes = [];
   if (!r.userName) notes.push('<div class="note warn"><span>ФИО не указано. Заполните его в Настройках, оно попадёт в шапку отчёта.</span></div>');
-  if (r.withoutItems.length) notes.push(`<div class="note warn"><span>Без позиций: ${withoutItemsLabel(r.withoutItems)}. В отчёте у них будет только сумма.</span>${closed ? '' : '<button class="linkbtn" type="button" id="r-noitems">Показать</button>'}</div>`);
   $('r-notes').innerHTML = notes.join('');
-  if (r.withoutItems.length && !closed) {
-    $('r-noitems').onclick = () => {
-      homeNoItems = true;
-      showHome();
-    };
-  }
 
   chips($('r-range'), 'range', Object.entries(STAT_MODES), statsRange.mode);
   await drawStats();
   $('r-sum').innerHTML = renderReportSum(r);
-  $('r-table').innerHTML =
-    '<thead><tr><th>№</th><th>Дата</th><th>Товар / услуга</th><th>Поставщик</th><th>Документ</th><th>Оплата</th><th class="r">Сумма</th></tr></thead><tbody>' +
-    r.purchases.map(p => `<tr data-open="card:${p.id}"${p.status === 'storno' ? ' class="struck"' : ''}><td class="num">${pad3(p.no)}</td><td class="tnum">${dShort(p.dt)}</td><td>${esc(reportTitle(p))}</td><td>${esc(p.supplier)}</td><td>${DOC[p.docType]}</td><td>${PAY[p.payment]}</td><td class="r">${money(p.amount)}</td></tr>`).join('') +
-    `</tbody><tfoot><tr><td colspan="6">Итого без сторно</td><td class="r">${money(r.bought)}</td></tr></tfoot>`;
+  // Реестр — строками, как на главной: номер и дата, название, сумма видна сразу. Широкая таблица
+  // на телефоне листалась вбок и прятала суммы, она осталась только в Excel и PDF (по просьбе пользователя).
+  const registry = await purchaseOps(r.purchases);
+  $('r-list').innerHTML = registry.length
+    ? registry.map(renderOperation).join('') + `<div class="list-foot"><span>Итого без сторно</span><span class="v">${money(r.bought)}</span></div>`
+    : '<div class="empty">Закупок в этом периоде нет.</div>';
 }
 
 // Вид отчёта и форма переоткрытия сбрасываются при каждом показе, даже если сам отчёт не перестраивался.
 async function showReport(periodId) {
   await renderTab('report', periodId || '', () => renderReport(periodId));
   const period = reportPeriod;
+  // Файлы в окне — другого периода: отправить их отсюда значило бы отправить не тот отчёт.
+  if (!$('ready').hidden && readyPeriod && period && period.id !== readyPeriod) $('ready-close').click();
   const closed = !!period && period.status === 'closed';
   chips($('r-view'), 'rview', [['stats', 'Статистика'], ['sum', 'Итоги']], reportView);
   applyReportView();
@@ -2820,6 +3445,7 @@ async function showReport(periodId) {
 }
 
 $('r-period').onchange = e => showReport(Number(e.target.value));
+$('r-send').onclick = e => sendAll(e.currentTarget);
 $('r-xlsx').onclick = e => exportFile(e.currentTarget, () => reportXlsx(report));
 $('r-pdf').onclick = e => exportFile(e.currentTarget, () => reportPdf(report));
 $('r-photos').onclick = e => exportFile(e.currentTarget, () => photosPdf(report));
@@ -2865,7 +3491,7 @@ function updateCloseButton() {
 function updateReturnNote() {
   const left = report.balance - (parseMoney($('cl-ret').value) || 0);
   $('cl-left').innerHTML = left > 0
-    ? `<div class="note warn"><span>На руках останется <b class="num">${money(left)} сом</b>. В новый период этот остаток не перейдёт, он будет только в отчёте этого периода.</span></div>`
+    ? `<div class="note warn"><span>На руках останется <b class="tnum">${money(left)} сом</b>. В новый период этот остаток не перейдёт, он будет только в отчёте этого периода.</span></div>`
     : '';
 }
 
@@ -2878,11 +3504,10 @@ async function openClose() {
     `<div><span>Выдано</span><span class="v">${money(r.issued)}</span></div>` +
     `<div><span>Израсходовано</span><span class="v">${money(r.spent)}</span></div>` +
     (r.returned ? `<div><span>Уже возвращено</span><span class="v">${money(r.returned)}</span></div>` : '') +
-    `<div class="total"><span>${available < 0 ? 'Перерасход' : 'Остаток на руках'}</span><span class="v ${available < 0 ? 'bad' : ''}">${money(Math.abs(available))} сом</span></div>`;
+    `<div class="total"><span>${available < 0 ? 'Перерасход' : 'Остаток на руках'}</span><span class="v ${available < 0 ? 'bad' : ''}">${som(Math.abs(available))}</span></div>`;
   const notes = [];
-  if (r.withoutItems.length) notes.push(`<div class="note warn"><span>Без позиций: ${withoutItemsLabel(r.withoutItems)}. После закрытия внести их можно только через переоткрытие.</span></div>`);
-  if (available < 0) notes.push(`<div class="note bad"><span>Перерасход <b class="num">${money(-available)} сом</b> будет зафиксирован в отчёте.</span></div>`);
-  if (debt) notes.push(`<div class="note info"><span>Долг поставщикам <b class="num">${money(debt)} сом</b> не входит в остаток и после закрытия останется: погасить его можно из следующего аванса.</span></div>`);
+  if (available < 0) notes.push(`<div class="note bad"><span>Перерасход <b class="tnum">${money(-available)} сом</b> будет зафиксирован в отчёте.</span></div>`);
+  if (debt) notes.push(`<div class="note info"><span>Долг поставщикам <b class="tnum">${money(debt)} сом</b> не входит в остаток и после закрытия останется: погасить его можно из следующего аванса.</span></div>`);
   $('cl-notes').innerHTML = notes.join('');
   $('cl-ret').value = money(Math.max(available, 0));
   updateReturnNote();
@@ -2894,7 +3519,7 @@ async function openClose() {
   show('close');
 }
 
-$('r-close').onclick = openClose;
+$('r-close').onclick = () => drill(openClose);
 $('cl-check').onchange = updateCloseButton;
 $('cl-ret').addEventListener('input', updateReturnNote);
 
@@ -2942,19 +3567,21 @@ async function showMore() {
 }
 
 async function renderMore() {
-  const [userName, org, lastBackupAt, suppliers, bazaars, purchases, debts, photoSize, closedCount, version, findPoints] = await Promise.all([
+  const [userName, org, lastBackupAt, backupState, suppliers, bazaars, purchases, debts, photoSize, version, findPoints, closed] = await Promise.all([
     getSetting('userName'),
     getSetting('org'),
     getSetting('lastBackupAt'),
+    backupAge(),
     db.suppliers.toArray(),
     db.bazaars.toArray(),
     db.purchases.where('status').equals('active').toArray(),
     getDebts(),
     Promise.all([db.photos, db.findPhotos, db.supplierPhotos].map(table => table.toArray())).then(lists => lists.flat().reduce((sum, p) => sum + p.blob.size, 0)),
-    db.periods.where('status').equals('closed').count(),
     installedVersion(),
     db.finds.orderBy('supplierId').keys(),
+    archivablePeriods(),
   ]);
+  const closedCount = closed.periods.length ? await db.purchases.where('periodId').anyOf(closed.periods.map(p => p.id)).count() : 0;
   const byName = (a, b) => a.name.localeCompare(b.name, 'ru');
   const bought = new Map();
   purchases.forEach(p => {
@@ -2969,21 +3596,92 @@ async function renderMore() {
   findPoints.forEach(id => inBase.set(id, (inBase.get(id) || 0) + 1));
   $('s-name').value = userName || '';
   $('s-org').value = org || '';
-  $('s-sup-n').textContent = suppliers.length;
-  $('s-usage').textContent = `Фото занимают ${formatSize(photoSize)}. Закрытых периодов: ${closedCount}.`;
+  $('s-backup-note').innerHTML = backupStatus(lastBackupAt, backupState);
+  $('s-usage').textContent = `${photoSize ? `Фото занимают ${formatSize(photoSize)}` : 'Фото нет'}. Сданные периоды можно убрать с телефона, по желанию сохранив архив.`;
+  $('s-archive-sub').textContent = archiveHint(closed, closedCount, debts);
+  // Закрытых периодов нет — удалять нечего: красная строка со стрелкой выглядела бы доступным опасным действием.
+  const nothingClosed = !closed.periods.length && !closed.kept.length;
+  $('s-archive').disabled = nothingClosed;
+  $('s-archive').querySelector('.t').classList.toggle('bad', !nothingClosed);
   $('s-version').textContent = `Версия ${version || 'не установлена'}. Обновления скачиваются сами, когда есть интернет.`;
-  $('s-backup-note').textContent = `Данные хранятся только на этом телефоне. Последняя копия: ${lastBackupAt ? dFull(lastBackupAt) : 'ещё не делалась'}.`;
+  // Долг виден и в свёрнутом списке: перед поездкой на базар легко решить, что никому не должен.
+  $('s-sup-n').innerHTML = `<span class="tnum">${suppliers.length}</span>${owed.size ? ` · <span class="debt">должен ${owed.size}</span>` : ''}<span class="chev" aria-hidden="true">›</span>`;
+  $('s-baz-n').innerHTML = `<span class="tnum">${bazaars.length}</span><span class="chev" aria-hidden="true">›</span>`;
+  $('s-sup-debt').innerHTML = owed.size
+    ? `<button class="note warn" type="button" id="s-debts"><span>Должен ${countLabel(owed.size, 'поставщику', 'поставщикам', 'поставщикам')}</span><b class="tnum">${money(sumLeft(debts))}</b><span class="chev">›</span></button>`
+    : '';
   $('s-baz').innerHTML = bazaars.sort(byName).map(b =>
     `<button class="item plain" type="button" data-dict="bazaar" data-id="${b.id}"><span class="t">${esc(b.name)}${b.active ? '' : '<span class="tag warn">архив</span>'}</span></button>`
   ).join('');
+  // Имя — первой строкой во всю ширину, обрезаться может только оно; долг — справа отдельно, его не съедает многоточие.
   $('s-sup').innerHTML = suppliers.length
     ? suppliers.sort(byName).map(s => {
-      const own = bought.get(s.id) || { count: 0, sum: 0 };
+      const own = bought.get(s.id);
       const debt = owed.get(s.id) || 0;
-      return `<button class="item plain" type="button" data-open="supplier:${s.id}"><span class="t">${esc(s.name)}${s.archived ? '<span class="tag warn">архив</span>' : ''}${debt ? `<span class="tag warn">долг ${money(debt)}</span>` : ''}</span><span class="s tnum">${own.count} закуп. · ${money(own.sum)}${inBase.has(s.id) ? ` · в базе ${inBase.get(s.id)}` : ''}</span></button>`;
+      const facts = [
+        own ? `${countLabel(own.count, 'закупка', 'закупки', 'закупок')} · ${money(own.sum)}` : 'нет закупок',
+        ...(inBase.has(s.id) ? [`в базе ${inBase.get(s.id)}`] : []),
+      ];
+      return `<button class="item plain" type="button" data-open="supplier:${s.id}"><span class="body"><span class="t">${esc(s.name)}</span>` +
+        `<span class="s tnum">${s.archived ? '<span class="tag warn">архив</span> ' : ''}${facts.join(' · ')}</span></span>` +
+        `${debt ? `<span class="a debt"><small>долг</small>${money(debt)}</span>` : ''}</button>`;
     }).join('')
     : '<div class="empty">Появятся после первой закупки или записи в базу.</div>';
 }
+
+// Статус копии: когда пора сохранить (как напоминание на главной) — янтарной заметкой, иначе серым текстом.
+function backupStatus(lastAt, age) {
+  const where = 'Данные хранятся только на этом телефоне.';
+  if (!age) return `<p class="muted hint">${lastAt ? `Последняя копия ${dFull(lastAt)}.` : 'Копия ещё не делалась.'} ${where}</p>`;
+  const n = countLabel(age.count, 'закупка', 'закупки', 'закупок');
+  const text = age.never ? `Копия ещё не делалась, записано ${n}.` : `Последняя копия ${dFull(lastAt)}, ${backupAgo(age.days)}, с тех пор ${n}.`;
+  return age.due ? `<div class="note warn"><span>${text} ${where}</span></div>` : `<p class="muted hint">${text} ${where}</p>`;
+}
+
+// Что можно удалить сейчас и почему остальное остаётся: без захода на экран удаления.
+function archiveHint({ periods, kept }, count, debts) {
+  if (!periods.length && !kept.length) return 'Закрытых периодов нет.';
+  const indebted = new Set(debts.map(d => d.periodId));
+  const parts = [];
+  if (periods.length) parts.push(`Можно ${periods.map(p => p.number).join(', ')}, ${countLabel(count, 'закупка', 'закупки', 'закупок')}.`);
+  kept.forEach(p => parts.push(`${p.number} остаётся: ${indebted.has(p.id) ? 'долг не погашен' : 'погашение связывает его с другим периодом'}.`));
+  return parts.join(' ');
+}
+
+/* Поставщики и базары свёрнуты (по просьбе пользователя): справочники меняются редко, а копия и архив нужны чаще.
+   Раскрытое запоминается на этом телефоне, поэтому после «Назад» из поставщика список открыт и стоит на том же месте. */
+const MORE_FOLDS_KEY = 'more-open';
+const moreOpen = (() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(MORE_FOLDS_KEY));
+    return saved && typeof saved === 'object' ? saved : {};
+  } catch {
+    return {};
+  }
+})();
+
+function paintFolds() {
+  document.querySelectorAll('#v-more .fold-h').forEach(head => {
+    const open = !!moreOpen[head.dataset.fold];
+    head.setAttribute('aria-expanded', String(open));
+    $(head.getAttribute('aria-controls')).hidden = !open;
+  });
+}
+
+document.querySelectorAll('#v-more .fold-h').forEach(head => head.addEventListener('click', () => {
+  moreOpen[head.dataset.fold] = !moreOpen[head.dataset.fold];
+  try {
+    localStorage.setItem(MORE_FOLDS_KEY, JSON.stringify(moreOpen));
+  } catch {
+    // Хранилище браузера недоступно: раскрытое просто не запомнится.
+  }
+  paintFolds();
+}));
+paintFolds();
+
+$('s-sup-debt').addEventListener('click', e => {
+  if (e.target.closest('#s-debts')) drill(() => openList(SUM_LISTS.debts()));
+});
 
 $('s-backup').onclick = e => runBackup(e.currentTarget, showMore);
 
@@ -3009,11 +3707,11 @@ $('s-restore').addEventListener('change', async e => {
     return;
   }
   const [periods, purchases, photos, finds] = await Promise.all([db.periods.count(), db.purchases.count(), db.photos.count(), db.finds.count()]);
-  const row = (label, inFile, now) => sumRow(label, `в копии ${inFile}, сейчас ${now}`);
+  const row = (label, inFile, now) => textRow(label, `в копии ${inFile}, сейчас ${now}`);
   const { tables } = backup;
   restore.backup = backup;
   $('rs-sum').innerHTML =
-    `<div><span>Копия от</span><span class="v">${dFull(backup.exportedAt)}, ${esc(backup.exportedAt.slice(11, 16))}</span></div>` +
+    textRow('Копия от', `${dFull(backup.exportedAt)}, ${esc(backup.exportedAt.slice(11, 16))}`) +
     row('Периоды', tables.periods.length, periods) +
     row('Закупки', tables.purchases.length, purchases) +
     row('Фото', tables.photos.length, photos) +
@@ -3021,7 +3719,7 @@ $('s-restore').addEventListener('change', async e => {
   $('rs-backup').hidden = !purchases && !finds;
   $('rs-backup').textContent = 'Сначала сохранить текущие данные';
   resetRestoreConfirm();
-  show('restore');
+  drill(() => show('restore'));
 });
 
 $('rs-backup').onclick = e => runBackup(e.currentTarget, async () => { $('rs-backup').textContent = 'Текущие данные сохранены ✓'; });
@@ -3067,8 +3765,8 @@ async function openArchive() {
   archive.saved = false;
   archive.building = false;
   archive.removing = false;
-  $('ar-sum').innerHTML = sumRow('Периоды', periods.length ? esc(periods.map(p => p.number).join(', ')) : 'нет') +
-    sumRow('Закупки', purchases.length) + sumRow('Фото', `${photos.length}, ${formatSize(size)}`);
+  $('ar-sum').innerHTML = textRow('Периоды', periods.length ? esc(periods.map(p => p.number).join(', ')) : 'нет') +
+    textRow('Закупки', purchases.length) + textRow('Фото', photos.length ? `${photos.length} фото · ${formatSize(size)}` : 'нет');
   const notes = [];
   if (!periods.length && !kept.length) notes.push('<div class="note warn"><span>Закрытых периодов пока нет. Удалить можно только закрытый период.</span></div>');
   if (kept.length) notes.push(`<div class="note warn"><span>Остаются в приложении: ${esc(kept.map(p => p.number).join(', '))}. В них есть непогашенный долг или погашение, связанное с открытым периодом.</span></div>`);
@@ -3123,6 +3821,7 @@ function armRemovePeriods() {
 $('ar-make').onclick = async () => {
   const button = $('ar-make');
   if (archive.removing || archive.building) return;
+  const view = currentView;
   archive.building = true;
   button.disabled = true;
   // Взведённое «Удалить записи» снимается: после архива подтверждать заново, уже с другой подписью.
@@ -3136,7 +3835,7 @@ $('ar-make').onclick = async () => {
     const check = await readArchive(built.file);
     if (check.tables.periods.length !== built.periodIds.length) throw new Error('Архив не совпал с данными');
     button.textContent = 'Сохраните файл';
-    if (!(await deliverFile(built.file))) {
+    if (!(await deliverFile(built.file, { view }))) {
       button.textContent = 'Сохранить архив';
       button.disabled = false;
       return;
@@ -3153,7 +3852,7 @@ $('ar-make').onclick = async () => {
   }
   archive.saved = true;
   const { before, after } = archive.built;
-  $('ar-note').insertAdjacentHTML('beforeend', `<div class="note info"><span>Архив создан: фото ${formatSize(before)} → ${formatSize(after)}. Убедитесь, что файл сохранён в «Файлах», и удаляйте записи.</span></div>`);
+  $('ar-note').insertAdjacentHTML('beforeend', `<div class="note info"><span>Архив создан${before ? `: фото ${formatSize(before)} → ${formatSize(after)}` : ''}. Убедитесь, что файл сохранён в «Файлах», и удаляйте записи.</span></div>`);
   button.textContent = 'Архив сохранён ✓';
   armRemovePeriods();
 };
@@ -3169,15 +3868,15 @@ $('s-unarchive').addEventListener('change', async e => {
     return;
   }
   const { tables, exportedAt } = archive.unpack;
-  $('ua-sum').innerHTML = sumRow('Архив от', esc(dFull(exportedAt))) +
-    sumRow('Периоды', esc(tables.periods.map(p => p.number).join(', '))) +
-    sumRow('Закупки', tables.purchases.length) + sumRow('Фото', tables.photos.length);
+  $('ua-sum').innerHTML = textRow('Архив от', esc(dFull(exportedAt))) +
+    textRow('Периоды', esc(tables.periods.map(p => p.number).join(', '))) +
+    textRow('Закупки', tables.purchases.length) + textRow('Фото', tables.photos.length);
   const overlaps = await countNumberOverlaps(tables.purchases);
   $('ua-note').innerHTML = overlaps
     ? `<div class="note warn"><span>Совпадают номера: ${overlaps} ${plural(overlaps, 'закупка', 'закупки', 'закупок')}. Архивные сохранят свои номера с чеков, отличить их можно по дате и периоду. Новые номера пойдут дальше.</span></div>`
     : '';
   $('ua-do').disabled = false;
-  show('unarchive');
+  drill(() => show('unarchive'));
 });
 
 $('ua-do').onclick = async () => {
@@ -3194,7 +3893,7 @@ $('ua-do').onclick = async () => {
     return;
   }
   archive.unpack = null;
-  await showMore();
+  await goBack();
   toast('Архив загружен');
 };
 
@@ -3207,8 +3906,8 @@ async function openWipe() {
   const { balance } = await periodSummary(open);
   const debt = sumLeft(debts);
   $('w-sum').innerHTML = sumRow('Периоды', periods) + sumRow('Закупки', purchases) + sumRow('Фото', photos) +
-    (open ? sumRow(balance < 0 ? 'Перерасход открытого периода' : 'Остаток на руках', `${money(Math.abs(balance))} сом`) : '') +
-    (debt ? sumRow('Долг поставщикам', `${money(debt)} сом`) : '');
+    (open ? sumRow(balance < 0 ? 'Перерасход открытого периода' : 'Остаток на руках', som(Math.abs(balance))) : '') +
+    (debt ? sumRow('Долг поставщикам', som(debt)) : '');
   // Остаток и долг не хранятся, а считаются из записей: после удаления их в приложении не будет.
   $('w-note').innerHTML = (open && balance) || debt
     ? '<div class="note warn"><span>Остаток аванса и долг поставщикам считаются из записей и тоже пропадут из приложения. Сверьте их с бухгалтерией до удаления.</span></div>'
@@ -3219,7 +3918,7 @@ async function openWipe() {
   show('wipe');
 }
 
-$('s-wipe').onclick = openWipe;
+$('s-wipe').onclick = () => drill(openWipe);
 $('w-backup').onclick = e => runBackup(e.currentTarget, async () => { $('w-backup').textContent = 'Копия сохранена ✓'; });
 $('w-word').addEventListener('input', e => {
   $('w-do').disabled = e.target.value.trim().toUpperCase() !== 'УДАЛИТЬ';
@@ -3278,6 +3977,7 @@ async function openDict(kind, id) {
   dict.record = record;
   $('d-title').textContent = supplier ? 'Поставщик' : 'Базар';
   $('d-sup-fields').hidden = !supplier;
+  $('d-name').enterKeyHint = supplier ? 'next' : 'done';
   $('d-name').value = record.name;
   $('d-place').value = record.place || '';
   $('d-phone').value = record.phone || '';
@@ -3285,6 +3985,13 @@ async function openDict(kind, id) {
   $('d-hide').checked = supplier ? record.archived : !record.active;
   show('dict', () => openDict(kind, id));
 }
+
+// Enter в названии: у поставщика — к базару, у базара полей дальше нет, клавиатура убирается.
+$('d-name').addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  if ($('d-sup-fields').hidden) $('d-name').blur();
+  else $('d-place').focus();
+});
 
 $('s-baz').addEventListener('click', e => {
   const b = e.target.closest('[data-dict]');
@@ -3342,7 +4049,7 @@ async function openAdvance(mode) {
   $('a-by-label').textContent = ret ? 'Кому вернул' : 'Кто выдал';
   $('a-comment-field').hidden = !ret;
   $('a-save').textContent = ret ? 'Сохранить возврат' : 'Добавить выдачу';
-  $('a-note').innerHTML = ret ? `<div class="note info"><span>На руках <b class="num">${money(advForm.balance)} сом</b>. Вернуть можно не больше.</span></div>` : '';
+  $('a-note').innerHTML = ret ? `<div class="note info"><span>На руках <b class="tnum">${money(advForm.balance)} сом</b>. Вернуть можно не больше.</span></div>` : '';
   $('a-amount').value = '';
   $('a-by').value = 'Бухгалтерия';
   $('a-comment').value = '';

@@ -34,6 +34,11 @@
   --f-mono:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,monospace;
   --r:10px;
   --viz-1:#1F5BD8; --viz-2:#C2571A;
+  --switch-off:#C9D1D9; --switch-edge:#7B8794; --knob:#FFFFFF;
+  /* Фото на весь экран — на тёмном фоне в обеих темах, как в «Фото» на iPhone: снимок не спорит с фоном */
+  --viewer-bg:#000000; --viewer-ink:#F2F5F8; --viewer-muted:#A9B7C5; --viewer-soft:rgba(255,255,255,.16); --viewer-bad:#FF9C8F;
+  /* Высоты нижнего меню и панели главной кнопки над ним: от них отступают тост и конец списка */
+  --tabbar-h:66px; --bar-h:64px;
 }
 @media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
   --bg:#0F151B; --surface:#18212A; --ink:#E5EAEF; --muted:#93A1AE; --line:#2B3743;
@@ -41,6 +46,7 @@
   --plate:#24323F; --plate-ink:#EEF2F6; --plate-muted:#9DADBC;
   --warn:#F0B44C; --warn-bg:#3A2C10; --bad:#F07C70; --bad-bg:#3B1D1A; --good:#52C48C; --good-bg:#15301F;
   --viz-1:#4F86F0; --viz-2:#D9773A;
+  --switch-off:#3A4855; --switch-edge:#8796A4;
   color-scheme:dark}}
 :root[data-theme="dark"]{
   --bg:#0F151B; --surface:#18212A; --ink:#E5EAEF; --muted:#93A1AE; --line:#2B3743;
@@ -48,6 +54,7 @@
   --plate:#24323F; --plate-ink:#EEF2F6; --plate-muted:#9DADBC;
   --warn:#F0B44C; --warn-bg:#3A2C10; --bad:#F07C70; --bad-bg:#3B1D1A; --good:#52C48C; --good-bg:#15301F;
   --viz-1:#4F86F0; --viz-2:#D9773A;
+  --switch-off:#3A4855; --switch-edge:#8796A4;
   color-scheme:dark}
 [hidden]{display:none!important}
 img{max-width:100%}
@@ -60,6 +67,11 @@ button,input,select,textarea{font:inherit;color:inherit}
 .app{max-width:460px;margin:0 auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:12px 110px}
 .num{font-family:var(--f-mono);font-variant-numeric:tabular-nums}
 .tnum{font-variant-numeric:tabular-nums}
+/* В Plex Mono пробел шириной в цифру, и «52 200» читалось как два числа. Пробел тысяч из money() — U+00A0,
+   а он разделитель слов: word-spacing сужает его примерно до трети цифры. money() не трогаем: его берут Excel и PDF. */
+.num,.plate-meta b,.item .no,.item .a,.list-foot .v,.sum .v,.legend .v,.rank-h .v,.items-total b,.pos .num{word-spacing:-.42em}
+/* № и «сом» — обычным шрифтом: в Plex Mono знак № похож на ₱. Внутри моноширинного блока и подписи к суммам. */
+.sans,.item .a small,.item .a .tag,.sum .v.txt{font-family:var(--f-body);word-spacing:normal}
 h1,h2,h3{font-family:var(--f-display);margin:0;text-wrap:balance;letter-spacing:.01em}
 .label{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:600}
 .muted{color:var(--muted)}
@@ -67,29 +79,32 @@ h1,h2,h3{font-family:var(--f-display);margin:0;text-wrap:balance;letter-spacing:
 .stack{display:flex;flex-direction:column;gap:12px}
 .row{display:flex;align-items:center;gap:10px}
 .spacer{flex:1}
-#ua-note:empty,#p-over:empty,#a-note:empty,#f-photo-list:empty,#ar-note:empty,#w-note:empty,#q-list:empty,#h-notes:empty,#f-over:empty,#f-goods-list:empty,#ff-list:empty,#bs-hint:empty,#i-notes:empty,#r-notes:empty,#cl-notes:empty,#cl-left:empty,#r-reopen:empty{display:none}
+#ua-note:empty,#p-over:empty,#a-note:empty,#f-photo-list:empty,#ar-note:empty,#w-note:empty,#q-list:empty,#h-notes:empty,#f-over:empty,#f-goods-list:empty,#ff-list:empty,#bs-hint:empty,#i-notes:empty,#r-notes:empty,#cl-notes:empty,#cl-left:empty,#r-reopen:empty,#s-sup-debt:empty{display:none}
 .struck{text-decoration:line-through}
 
 /* top bar */
 .top{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--bg);display:flex;align-items:center;gap:8px;padding:6px 0 10px}
-.top h2{font-size:20px}
-.back{border:0;background:transparent;padding:8px 10px 8px 0;font-size:16px;color:var(--accent);font-weight:600;cursor:pointer;min-height:44px}
-.brand{display:flex;align-items:baseline;gap:8px;padding:6px 0 12px}
+/* Шапка закреплена: длинное название не должно расти в три строки и закрывать список. Полное — в самом экране. */
+.top h2{font-size:20px;min-width:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+.top h2.long{font-size:17px}
+.back{border:0;background:transparent;padding:8px 10px 8px 0;font-size:16px;color:var(--accent);font-weight:600;cursor:pointer;min-height:44px;white-space:nowrap;flex:none}
+.full-name{margin:0;font-family:var(--f-display);font-weight:600;font-size:17px;line-height:1.3;overflow-wrap:anywhere}
+.brand{display:flex;align-items:baseline;gap:8px;padding:4px 0 8px}
 .brand h1{font-size:22px}
 .brand .org{color:var(--muted);font-size:13px}
 
-/* plate */
-.plate{background:var(--plate);color:var(--plate-ink);border-radius:14px;padding:18px 18px 16px;position:relative;overflow:hidden}
+/* plate. Поля плотные: под плашкой, заметками и панелью кнопок на обычном iPhone должно оставаться 3 строки операций */
+.plate{background:var(--plate);color:var(--plate-ink);border-radius:14px;padding:14px 16px 8px;position:relative;overflow:hidden}
 .plate::after{content:"";position:absolute;inset:0;pointer-events:none;opacity:.07;
   background:repeating-linear-gradient(45deg,currentColor 0 2px,transparent 2px 9px),repeating-linear-gradient(-45deg,currentColor 0 2px,transparent 2px 9px);
   -webkit-mask:linear-gradient(105deg,transparent 45%,#000 100%);mask:linear-gradient(105deg,transparent 45%,#000 100%)}
 .plate .label{color:var(--plate-muted)}
-.bal{font-family:var(--f-display);font-weight:700;font-size:44px;line-height:1.05;margin:6px 0 2px;font-variant-numeric:tabular-nums;letter-spacing:-.01em;display:block;border:0;background:none;color:inherit;padding:0;text-align:left;cursor:pointer;min-height:44px}
+.bal{font-family:var(--f-display);font-weight:700;font-size:42px;line-height:1.05;margin:2px 0 0;font-variant-numeric:tabular-nums;letter-spacing:-.01em;display:block;border:0;background:none;color:inherit;padding:0;text-align:left;cursor:pointer;min-height:44px}
 .bal small{font-size:20px;font-weight:600;margin-left:4px;color:var(--plate-muted)}
 .bal .chev{font-size:26px;margin-left:6px}
 .bal.neg{color:#FF9C8F}
 /* rgba вместо color-mix: color-mix есть только с iOS 16.2 */
-.plate-meta{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px;padding-top:12px;border-top:1px solid rgba(242,245,248,.18)}
+.plate-meta{display:grid;grid-template-columns:1fr 1fr;gap:0 10px;margin-top:8px;padding-top:6px;border-top:1px solid rgba(242,245,248,.18)}
 .plate-meta button{display:flex;flex-direction:column;gap:2px;align-items:flex-start;min-width:0;min-height:44px;border:0;background:none;color:inherit;padding:2px 0;text-align:left;cursor:pointer;position:relative;z-index:1}
 .plate-meta b{font-family:var(--f-mono);font-weight:500;font-size:15px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .plate-meta b.debt{color:#F5C26B}
@@ -105,9 +120,20 @@ h1,h2,h3{font-family:var(--f-display);margin:0;text-wrap:balance;letter-spacing:
 .btn:disabled{opacity:.45;cursor:not-allowed}
 .btn:focus-visible,.chip:focus-within,.tab:focus-visible,.back:focus-visible,.item:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .btn-row{display:grid;grid-template-columns:1.4fr 1fr;gap:10px}
-.actions{display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:8px}
-.actions .btn{padding-inline:8px}
 .btn.full{width:100%}
+/* Значок вместо кнопки во всю ширину: поиск в заголовке списка не отнимает у него строку */
+.icon-btn{width:44px;height:44px;flex:none;display:grid;place-items:center;padding:0;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);color:var(--ink);cursor:pointer}
+.icon-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+/* Главная кнопка вкладки закреплена над меню, под большим пальцем: при длинном списке она не уезжает вверх (по просьбе пользователя).
+   Панель — прямой потомок экрана, поэтому при свайпе едет вместе с ним (.dragging>*), а соседняя въезжает со своим экраном. */
+.tab-actions{position:fixed;left:0;right:0;bottom:calc(var(--tabbar-h) + env(safe-area-inset-bottom,0px));z-index:6;background:linear-gradient(to top,var(--bg) 82%,transparent);padding:8px max(16px,env(safe-area-inset-right,0px)) 8px max(16px,env(safe-area-inset-left,0px))}
+.tab-actions .inner{max-width:428px;margin:0 auto;display:flex;gap:8px}
+.tab-actions .btn{flex:none;padding-inline:12px}
+.tab-actions .btn.primary{flex:1}
+/* Конец списка не прячется под панелью */
+.has-bar{padding-bottom:var(--bar-h)}
+/* Главная плотнее остальных вкладок: под плашкой, заметками и панелью на обычном iPhone видно 3 строки операций */
+#v-home,#h-notes{gap:10px}
 
 /* banners */
 .note{border-radius:var(--r);padding:10px 12px;font-size:14px;display:flex;gap:10px;align-items:flex-start}
@@ -116,18 +142,58 @@ h1,h2,h3{font-family:var(--f-display);margin:0;text-wrap:balance;letter-spacing:
 .note.info{background:var(--accent-soft);color:var(--accent)}
 .note b{font-weight:600}
 .note .linkbtn{color:inherit;text-decoration:underline;flex:none;align-self:center;padding:0}
+/* Заметка с суммой — одна строка-кнопка: сумма раскрывается своими записями */
+button.note{width:100%;min-height:44px;border:0;text-align:left;cursor:pointer;align-items:center;font-size:14px}
+button.note>span:first-child{flex:1;min-width:0}
+button.note b{white-space:nowrap}
+.note .chev{color:inherit;margin-left:-4px}
+/* Напоминание о копии — строка 44 pt, как «Без документов»: нажимается целиком, «Сохранить» справа белой плашкой.
+   Кнопка 44 pt с полями вокруг занимала 52 pt и переносила текст на две строки. */
+button.note.act{padding:4px 4px 4px 12px}
+.note .act-label{flex:none;padding:7px 12px;border-radius:8px;background:var(--surface);color:var(--accent);font-weight:600;white-space:nowrap}
+button.note.act:disabled{opacity:.6;cursor:default}
 
 /* list */
 .section-h{display:flex;align-items:baseline;justify-content:space-between;margin-top:6px}
 .section-h h3{font-size:17px}
+.ops-h{align-items:center;justify-content:flex-start;gap:8px;margin-top:0}
+/* Операции по дням: в заголовке дня — число закупок и их сумма, нажатие открывает статистику этого дня */
+.days{display:flex;flex-direction:column;margin-top:-6px}
+.day-h{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;min-height:44px;padding:8px 2px 6px;border:0;background:none;text-align:left;font-size:14px;color:var(--muted);cursor:pointer}
+div.day-h{cursor:default}
+.day-h b{font-weight:600;color:var(--ink)}
+.day-h .v{font-family:var(--f-mono);font-weight:500;font-size:15px;color:var(--ink);white-space:nowrap;word-spacing:-.42em}
+.day-h:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.days>.list+.day-h{margin-top:4px}
 .list{background:var(--surface);border:1px solid var(--line);border-radius:12px;overflow:hidden}
 .item{display:grid;grid-template-columns:52px 1fr auto;gap:10px;align-items:center;padding:12px 14px;border:0;border-top:1px solid var(--line);background:transparent;width:100%;text-align:left;cursor:pointer}
 .item:first-child{border-top:0}
 .item.static{cursor:default}
+/* Строка без действия (удалять нечего): серая, без стрелки, не нажимается */
+.item:disabled{cursor:default}
+.item:disabled .t{color:var(--muted)}
+.item:disabled>.chev{visibility:hidden}
 .item .no{font-family:var(--f-mono);font-size:13px;color:var(--muted)}
+/* Номер — связь с бумажным чеком, поэтому тёмный; дата под ним серая */
+.item .no b{font-weight:500;color:var(--ink)}
+/* На главной дата стоит в заголовке дня, и слева только номер, крупнее: по нему вечером ищут чек */
+.item .no.only{font-size:16px}
 .item .body{min-width:0}
-.item .t{display:block;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Название — до двух строк: варианты товара отличаются концом («0,45 мм» и «0,5 мм RAL 3005»), его и съедало многоточие */
+.item .t{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;font-weight:600;min-width:0;overflow:hidden;overflow-wrap:anywhere}
 .item .s{display:block;font-size:13px;color:var(--muted);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item .s.wrap{white-space:normal}
+/* Строка закупки: метки, поставщик, документ. Многоточие съедает длинное имя поставщика, а не документ:
+   иначе от «Строймаркет «Бишкек-Строй» · Накладная» оставалось «… · …». Поставщик с основы 0 растёт до своей ширины
+   и занимает только остаток строки: при доле от сжатия документ терял бы долю пикселя и тоже получал многоточие.
+   Не влезают метки с документом — документ уходит на следующую строку, а не под обрез. Пробел перед «·» неразрывный: в flex обычный пропал бы. */
+.item .s.facts{display:flex;flex-wrap:wrap;align-items:center}
+.item .s.facts>.tag{flex:none}
+.item .s.facts .who{flex:1 1 0;min-width:0;max-width:max-content;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item .s.facts .tag+.who{margin-left:4px}
+.item .s.facts .doc{flex:none;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Название переносится по словам ровнее, где это умеет браузер (iOS 17.4+); число с единицей склеивает keepUnit в app.js */
+.item .t,.kv dd,.pos>span:first-child{text-wrap:pretty}
 .item .a{font-family:var(--f-mono);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
 .item .a.good{color:var(--good)}
 .item .a .tag{margin:2px 0 0;font-family:var(--f-body)}
@@ -141,17 +207,37 @@ h1,h2,h3{font-family:var(--f-display);margin:0;text-wrap:balance;letter-spacing:
 .tag.adv{background:var(--accent-soft);color:var(--accent)}
 .tag.good{background:var(--good-bg);color:var(--good)}
 .empty{padding:22px 16px;text-align:center;color:var(--muted)}
+/* Настройки: справочники свёрнуты в заголовки во всю ширину; итог справа виден и в свёрнутом, долг — янтарным */
+.fold-h{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;min-height:52px;margin-top:6px;padding:10px 14px;border:1px solid var(--line);border-radius:12px;background:var(--surface);text-align:left;cursor:pointer}
+.fold-h+.fold-h,.fold-h+.stack+.fold-h{margin-top:0}
+.fold-h .h{font-family:var(--f-display);font-weight:700;font-size:17px;letter-spacing:.01em}
+.fold-h .v{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:14px;white-space:nowrap}
+.fold-h .v .debt{color:var(--warn);font-weight:600}
+.fold-h .chev{display:inline-block;width:12px;text-align:center;font-size:18px;margin-left:2px}
+.fold-h[aria-expanded="true"] .chev{transform:rotate(90deg)}
+.fold-h:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.item .a.debt{color:var(--warn)}
+.item .a.debt small{color:inherit;font-weight:600}
+.item .t.bad{color:var(--bad)}
+.item>.chev{font-size:18px}
+.danger-zone{margin-top:22px;padding-top:18px;border-top:1px solid var(--line)}
+/* Пояснение стоит вплотную к своему разделу: отступ абзаца по умолчанию отрывал его от заголовка */
+#v-more p{margin:0}
 
 /* form */
 .field{display:flex;flex-direction:column;gap:6px}
 .input{width:100%;min-height:48px;border:1px solid var(--line);background:var(--surface);border-radius:var(--r);padding:10px 12px;font-size:16px}
 .input:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:transparent}
+/* Системная подсказка в светлой теме вдвое бледнее нормы: на солнце пустое поле не отличить от заполненного */
+.input::placeholder{color:var(--muted);opacity:1}
 .input.big{font-family:var(--f-display);font-weight:700;font-size:30px;min-height:60px;font-variant-numeric:tabular-nums}
 input[type="date"].input{-webkit-appearance:none;appearance:none;text-align:left}
 .input[readonly]{background:var(--bg)}
 select.input{height:48px}
 .igrid select.input{height:44px}
 textarea.input{min-height:70px;resize:vertical}
+/* Поле названия растёт до трёх строк по мере ввода (growField в app.js); значение остаётся одной строкой */
+textarea.input.grow{min-height:48px;max-height:92px;line-height:22px;padding-block:12px;resize:none;overflow-y:auto}
 .chips{display:flex;flex-wrap:wrap;gap:8px}
 .chip{position:relative}
 .chip input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
@@ -164,13 +250,17 @@ textarea.input{min-height:70px;resize:vertical}
 .photo .ic{width:52px;height:52px;border-radius:10px;background:var(--accent-soft);color:var(--accent);display:grid;place-items:center;flex:none}
 .photo img{width:64px;height:64px;object-fit:cover;border-radius:8px;flex:none}
 .switch{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:48px;padding:12px 14px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);cursor:pointer}
-.switch input{width:46px;height:28px;appearance:none;-webkit-appearance:none;border-radius:99px;background:var(--line);position:relative;cursor:pointer;flex:none;margin:0;transition:background .15s}
-.switch input::after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:var(--surface);transition:transform .15s;box-shadow:0 1px 2px rgba(0,0,0,.25)}
-.switch input:checked{background:var(--accent)}
+/* Выключенный — заметная дорожка с контуром и белый кружок: иначе он сливается с карточкой, особенно в тёмной теме */
+.switch input{width:46px;height:28px;appearance:none;-webkit-appearance:none;border-radius:99px;background:var(--switch-off);box-shadow:inset 0 0 0 1.5px var(--switch-edge);position:relative;cursor:pointer;flex:none;margin:0;transition:background .15s}
+.switch input::after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:var(--knob);transition:transform .15s;box-shadow:0 1px 2px rgba(0,0,0,.35)}
+.switch input:checked{background:var(--accent);box-shadow:none}
 .switch input:checked::after{transform:translateX(18px)}
 .items{display:flex;flex-direction:column;gap:10px}
 .irow{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:10px;display:flex;flex-direction:column;gap:8px}
-.igrid{display:grid;grid-template-columns:1fr 1fr 1.3fr;gap:8px}
+.igrid{display:grid;grid-template-columns:1fr 1.35fr 1fr;gap:8px;align-items:end}
+/* Подпись над полем остаётся после ввода: по ней видно, где количество, а где цена */
+.ifield{display:flex;flex-direction:column;gap:4px;min-width:0}
+.ifield>span{font-size:12px;font-weight:600;line-height:1.25;color:var(--muted)}
 .igrid .input,.irow .input{min-height:44px;font-size:16px;padding:8px 10px}
 .ifoot{display:flex;justify-content:space-between;align-items:center;font-size:14px}
 .linkbtn{border:0;background:none;color:var(--accent);font-weight:600;cursor:pointer;padding:6px 0;min-height:44px}
@@ -178,19 +268,28 @@ textarea.input{min-height:70px;resize:vertical}
 .linkbtn.pick{display:flex;align-items:center;justify-content:center}
 .items-total{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-weight:600}
 .items-total b{font-family:var(--f-mono);font-weight:500;font-size:17px}
-.peek summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600;color:var(--accent)}
 .suggest{display:flex;flex-wrap:wrap;gap:6px}
 .suggest:empty{display:none}
-.suggest button{border:1px solid var(--line);background:var(--accent-soft);color:var(--accent);border-radius:999px;min-height:44px;padding:6px 13px;font-size:14px;font-weight:500;cursor:pointer;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Подсказка — до двух строк, текст слева: отличается обычно конец названия. Радиус 22: в одну строку это та же пилюля */
+.suggest button{border:1px solid var(--line);background:var(--accent-soft);color:var(--accent);border-radius:22px;min-height:44px;padding:6px 13px;font-size:14px;font-weight:500;cursor:pointer;max-width:100%;text-align:left}
+.suggest button span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
 .thumbs{display:flex;flex-wrap:wrap;gap:8px}
 .thumb{position:relative;width:76px;height:76px}
 .thumb img{display:block;width:100%;height:100%;object-fit:cover;border-radius:8px}
-.shot{width:76px;height:76px;padding:0;border:0;background:none;cursor:pointer}
+/* Снимок — кнопка: нажатие открывает его на весь экран. Миниатюра 76 pt, документ — во всю ширину */
+.shot{width:76px;height:76px;padding:0;border:0;background:none;cursor:pointer;flex:none}
 .shot img{display:block;width:100%;height:100%;object-fit:cover;border-radius:8px}
-.shot.wide{width:100%;height:auto}
-.shot.wide img{height:auto}
+.shot.wide{display:block;width:100%;height:auto}
+.shot.wide img{height:auto;border-radius:12px;border:1px solid var(--line)}
+.shot:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.thumb img[data-view]{cursor:pointer}
+/* Добавить фото — одна строка кнопок, а не три во всю ширину */
+.add-photos{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.add-photos .btn{padding:8px 6px;min-width:0}
 /* Кнопка 44 pt при маленьком видимом кружке */
-.thumb button{position:absolute;top:0;right:0;width:44px;height:44px;padding:4px;border:0;background:none;cursor:pointer;display:flex;justify-content:flex-end;align-items:flex-start}
+/* Крестик вынесен за угол снимка: нажатие в снимок открывает его на весь экран и не удаляет (удаление без отмены) */
+.thumbs:has(>.thumb){gap:12px;padding:12px 12px 0 0}
+.thumb button{position:absolute;top:-12px;right:-12px;width:44px;height:44px;padding:4px;border:0;background:none;cursor:pointer;display:flex;justify-content:flex-end;align-items:flex-start}
 .thumb button span{width:22px;height:22px;border-radius:50%;background:var(--ink);color:var(--bg);display:grid;place-items:center;font-size:15px;line-height:1}
 /* Не display:none: iOS надёжнее открывает камеру по label у присутствующего в раскладке поля */
 .file-input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
@@ -213,20 +312,23 @@ textarea.input{min-height:70px;resize:vertical}
 .kv .link{cursor:pointer;min-height:44px;align-items:center}
 .kv .link dd{color:var(--accent);font-weight:600}
 .kv dd a{color:var(--accent);font-weight:600;text-decoration:none}
+/* Звонят с рынка одной рукой: нажимается вся строка «Телефон», а не номер высотой 19 px */
+.kv .tel{position:relative}
+.kv .tel a{display:inline-flex;align-items:center;gap:8px}
+.kv .tel a::after{content:"";position:absolute;inset:0}
+.kv .tel svg{width:18px;height:18px;flex:none}
 .amount-hero{font-family:var(--f-display);font-weight:700;font-size:38px;font-variant-numeric:tabular-nums}
 .ph-none{display:flex;align-items:center;gap:10px;padding:14px;border:1px dashed var(--line);border-radius:12px;color:var(--muted);font-size:14px}
-.photo-full{width:100%;border-radius:12px;border:1px solid var(--line)}
-.scroll{overflow-x:auto;background:var(--surface);border:1px solid var(--line);border-radius:12px}
-table{border-collapse:collapse;width:100%;font-size:13.5px}
-th,td{padding:9px 10px;text-align:left;border-top:1px solid var(--line);white-space:nowrap}
-thead th{border-top:0;font-size:11.5px;letter-spacing:.05em;text-transform:uppercase;color:var(--muted);font-weight:600}
-td.r,th.r{text-align:right;font-family:var(--f-mono);font-variant-numeric:tabular-nums}
-th,td{padding-inline:5px}
-th:first-child,td:first-child{padding-left:10px}
-th:last-child,td:last-child{padding-right:10px}
-.items-table td:first-child{white-space:normal;min-width:80px}
-tr.struck td{text-decoration:line-through;color:var(--muted)}
-tfoot td{font-weight:600}
+/* Метки у суммы карточки: при узком экране переносятся под друг друга, а не за край */
+.badges{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px;min-width:0}
+.badges .tag{margin-left:0}
+/* Позиции в карточке: сумма справа от названия, расчёт мелко под ним. В таблице «36 лист 1 450 52 200» сливалось в одно число. */
+.pos-list{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:0 14px}
+.pos{display:grid;grid-template-columns:1fr auto;gap:2px 12px;align-items:baseline;padding:10px 0;border-top:1px solid var(--line)}
+.pos:first-child{border-top:0}
+.pos .num{text-align:right;white-space:nowrap}
+.pos-calc{grid-column:1/-1;font-size:13px;color:var(--muted)}
+.pos.total{font-weight:600}
 
 /* report */
 .sum{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:4px 14px}
@@ -278,8 +380,10 @@ tfoot td{font-weight:600}
 .rank-bar i.other{background:var(--muted)}
 .rank>button{display:block;width:100%;border:0;background:none;padding:4px 0;text-align:left;cursor:pointer;min-height:44px}
 .legend button{display:flex;align-items:center;gap:8px;width:100%;border:0;background:none;padding:0;text-align:left;cursor:pointer;min-height:44px}
-.stat>button.stat-head{border:0;background:none;padding:0;text-align:left;cursor:pointer;width:100%}
-tr[data-open]{cursor:pointer}
+.stat>button.stat-head{border:0;background:none;padding:0;text-align:left;cursor:pointer;width:100%;min-height:44px;align-content:center}
+/* Итог под реестром: строка списка, число видно сразу */
+.list-foot{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:12px 14px;border-top:1px solid var(--line);font-weight:700}
+.list-foot .v{font-family:var(--f-mono);font-size:17px;white-space:nowrap}
 .export{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .ready{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(84px + env(safe-area-inset-bottom,0px));width:calc(100% - 32px);max-width:428px;z-index:21;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:10px;box-shadow:0 6px 20px rgba(0,0,0,.25);font-size:14px}
 
@@ -288,17 +392,44 @@ tr[data-open]{cursor:pointer}
 .log-row .when{display:block;font-size:12.5px;color:var(--muted)}
 
 /* tab bar */
-.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--surface);border-top:1px solid var(--line);padding:6px max(16px,env(safe-area-inset-right,0px)) calc(6px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px))}
+.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:6;height:calc(var(--tabbar-h) + env(safe-area-inset-bottom,0px));background:var(--surface);border-top:1px solid var(--line);padding:6px max(16px,env(safe-area-inset-right,0px)) calc(6px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px))}
 .tabbar .inner{max-width:428px;margin:0 auto;display:grid;grid-template-columns:repeat(4,1fr)}
 .tab{border:0;background:none;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 0;font-size:11.5px;font-weight:600;color:var(--muted);cursor:pointer;min-height:48px}
 .tab svg{width:22px;height:22px}
 .tab[aria-current="true"]{color:var(--accent)}
 
-.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(84px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-size:14px;z-index:20;max-width:calc(100% - 32px);box-shadow:0 6px 20px rgba(0,0,0,.25)}
+/* Почти во всю ширину, по 16 pt с краёв: при left:50% тост сжимался до половины экрана и переносился на 3–4 строки */
+.toast{position:fixed;left:16px;right:16px;margin:0 auto;width:-webkit-fit-content;width:fit-content;max-width:428px;bottom:calc(84px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-size:14px;z-index:20;box-shadow:0 6px 20px rgba(0,0,0,.25)}
+/* На вкладке с панелью кнопок тост и окно файла встают над ней, а не закрывают «+ Закупка» */
+body.bar-on .toast,body.bar-on .ready{bottom:calc(var(--tabbar-h) + var(--bar-h) + 8px + env(safe-area-inset-bottom,0px))}
 /* Сдвигаются блоки, а не сам экран: transform на нём сломал бы position:fixed у кнопки «Сохранить» */
 .dragging{-webkit-user-select:none;user-select:none}
 .dragging>*,.swipe-bar{transform:translate3d(var(--swipe-x,0),0,0);will-change:transform}
 .settling>*,.swipe-bar.settling{transition:transform var(--swipe-ms,240ms) cubic-bezier(.2,.8,.2,1);pointer-events:none}
+
+/* Фото на весь экран. Поверх всего, кроме тоста и окна обновления. touch-action:none — пальцы двигают снимок, а не страницу */
+.viewer{position:fixed;inset:0;z-index:15;color:var(--viewer-ink);display:flex;flex-direction:column;touch-action:none;overscroll-behavior:contain;-webkit-user-select:none;user-select:none;
+  padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
+.vw-shade{position:absolute;inset:0;background:var(--viewer-bg);opacity:var(--vw-fade,1)}
+.viewer.settling .vw-shade,.viewer.settling .vw-bar{transition:opacity .24s}
+.vw-bar{position:relative;z-index:1;flex:none;display:flex;align-items:center;gap:8px;padding:6px 12px;opacity:var(--vw-fade,1)}
+.vw-cap{flex:1;min-width:0;font-size:14px;color:var(--viewer-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vw-btn{width:44px;height:44px;flex:none;display:grid;place-items:center;padding:0;border:0;border-radius:50%;background:var(--viewer-soft);color:var(--viewer-ink);cursor:pointer}
+.vw-btn svg{width:22px;height:22px}
+.vw-btn:disabled{opacity:.3;cursor:default}
+.vw-btn:focus-visible,.viewer .btn:focus-visible{outline:2px solid var(--viewer-ink);outline-offset:2px}
+.vw-stage{position:relative;flex:1;min-height:0;overflow:hidden}
+.vw-stage img{position:absolute;left:0;top:0;width:100%;height:100%;max-width:none;object-fit:contain;transform-origin:0 0}
+.vw-stage img.settling{transition:transform .24s cubic-bezier(.2,.8,.2,1)}
+.vw-foot{flex-direction:column;align-items:stretch;padding-bottom:10px}
+.vw-nav{display:flex;align-items:center;gap:8px}
+.vw-count{flex:1;text-align:center;font-size:15px;font-variant-numeric:tabular-nums}
+.viewer .btn.danger{background:var(--viewer-soft);border-color:transparent;color:var(--viewer-bad)}
+/* iPhone SE и другие низкие экраны: промежутки уже, чтобы на главной под панелью кнопок была видна хотя бы строка операций */
+@media (max-height:700px){
+  .brand{padding:0 0 4px}
+  #v-home,#h-notes{gap:8px}
+}
 @media (prefers-reduced-motion: reduce){*{transition:none!important;animation:none!important}}
 </style>
 </head>
@@ -306,43 +437,43 @@ tr[data-open]{cursor:pointer}
 <div class="app">
 
 <!-- HOME -->
-<section id="v-home" class="stack" hidden>
+<section id="v-home" class="stack has-bar" hidden>
   <div class="brand"><h1>Подотчёт</h1><span class="org" id="h-org"></span><span class="spacer"></span><span class="label" id="h-date"></span></div>
   <div class="plate">
     <div class="row"><span class="label">Остаток аванса</span><span class="spacer"></span><span class="pill" id="h-period"></span></div>
     <button class="bal" id="h-bal" type="button"></button>
     <div class="plate-meta" id="h-meta"></div>
   </div>
-  <button class="btn primary full" id="b-newp" type="button" hidden>Открыть новый период</button>
-  <div class="actions" id="h-actions">
-    <button class="btn primary" id="b-new" type="button"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Закупка</button>
+  <div id="h-notes" class="stack"></div>
+  <div class="section-h ops-h"><h3>Операции периода</h3><span class="muted tnum" id="h-count"></span><span class="spacer"></span>
+    <button class="icon-btn" id="b-search" type="button" aria-label="Поиск закупок"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></button></div>
+  <div class="days" id="h-list"></div>
+  <div class="tab-actions" id="h-actions"><div class="inner">
     <button class="btn" id="b-adv" type="button">+ Выдача</button>
     <button class="btn" id="b-ret" type="button">Возврат</button>
-  </div>
-  <div id="h-notes" class="stack"></div>
-  <button class="btn full" id="b-search" type="button"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>Поиск закупок</button>
-  <div class="section-h"><h3>Операции периода</h3><span class="muted tnum" id="h-count"></span></div>
-  <div class="note info" id="h-filter-note" hidden><span>Показаны только закупки без позиций. Выдачи, возвраты и закупки с позициями скрыты, они на месте.</span></div>
-  <button class="linkbtn" type="button" id="h-filter" hidden></button>
-  <div class="list" id="h-list"></div>
+    <button class="btn primary" id="b-new" type="button"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Закупка</button>
+    <button class="btn primary" id="b-newp" type="button" hidden>Открыть новый период</button>
+  </div></div>
 </section>
 
 <!-- BASE: что где продаётся -->
-<section id="v-base" class="stack" hidden>
+<section id="v-base" class="stack has-bar" hidden>
   <div class="brand"><h1>База</h1><span class="org">что где продаётся</span><span class="spacer"></span><span class="label tnum" id="bs-count"></span></div>
-  <button class="btn primary full" id="bs-add" type="button"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Записать товар</button>
   <button class="btn full" id="bs-same" type="button" hidden></button>
   <input class="input" id="bs-q" type="search" inputmode="search" enterkeyhint="search" placeholder="Товар, точка, базар или цена" aria-label="Поиск в базе" autocomplete="off" autocorrect="off" spellcheck="false">
   <div class="muted hint" id="bs-hint"></div>
   <div class="list" id="bs-list"></div>
   <button class="btn full" type="button" id="bs-more" hidden></button>
+  <div class="tab-actions"><div class="inner">
+    <button class="btn primary" id="bs-add" type="button"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Записать товар</button>
+  </div></div>
 </section>
 
 <!-- FIND FORM -->
 <section id="v-findform" class="stack" hidden>
   <div class="top"><button class="back" type="button" data-go="back">‹ Назад</button><h2 id="ff-title">Запись в базу</h2></div>
   <div class="field"><label class="label" for="ff-name">Товар</label>
-    <input class="input" id="ff-name" placeholder="Например, профлист С21" autocomplete="off" autocapitalize="sentences" autocorrect="off" spellcheck="false" enterkeyhint="next">
+    <textarea class="input grow" id="ff-name" rows="1" placeholder="Например, профлист С21" autocomplete="off" autocapitalize="sentences" autocorrect="off" spellcheck="false" enterkeyhint="next"></textarea>
     <div class="suggest" id="ff-name-suggest"></div></div>
   <div class="field"><span class="label">Фото</span>
     <div class="thumbs" id="ff-list"></div>
@@ -356,7 +487,7 @@ tr[data-open]{cursor:pointer}
   <div class="field"><label class="label" for="ff-price">Цена, сом</label>
     <div class="price-row"><input class="input" id="ff-price" inputmode="decimal" placeholder="Необязательно" autocomplete="off"><select class="input" id="ff-unit" aria-label="За единицу"><option value="">ед. —</option><option value="шт">за шт</option><option value="м">за м</option><option value="п.м.">за п.м.</option><option value="м²">за м²</option><option value="м³">за м³</option><option value="кг">за кг</option><option value="т">за т</option><option value="л">за л</option><option value="уп.">за уп.</option><option value="лист">за лист</option><option value="меш.">за меш.</option><option value="рулон">за рулон</option><option value="рейс">за рейс</option><option value="час">за час</option><option value="услуга">за услуга</option></select></div></div>
   <div class="field"><label class="label" for="ff-point">Точка</label>
-    <input class="input" id="ff-point" placeholder="Продавец, ряд или контейнер" autocomplete="off" autocapitalize="sentences" autocorrect="off" spellcheck="false" enterkeyhint="next">
+    <textarea class="input grow" id="ff-point" rows="1" placeholder="Продавец, ряд или контейнер" autocomplete="off" autocapitalize="sentences" autocorrect="off" spellcheck="false" enterkeyhint="next"></textarea>
     <div class="suggest" id="ff-point-suggest"></div></div>
   <div class="field"><label class="label" for="ff-phone">Телефон</label>
     <input class="input" id="ff-phone" type="tel" inputmode="tel" placeholder="Необязательно" autocomplete="off"></div>
@@ -377,42 +508,16 @@ tr[data-open]{cursor:pointer}
 
 <!-- NEW PURCHASE -->
 <section id="v-new" class="stack" hidden>
-  <div class="top"><button class="back" type="button" id="f-back" data-go="home">‹ Назад</button><h2 id="n-title">Новая закупка</h2><span class="spacer"></span><span class="label num" id="n-no"></span></div>
+  <div class="top"><button class="back" type="button" id="f-back" data-go="back">‹ Назад</button><h2 id="n-title">Новая закупка</h2><span class="spacer"></span><span class="label num" id="n-no"></span></div>
   <div class="field"><span class="label">Что покупаем</span><div class="chips" id="f-type"></div></div>
   <div class="field" id="f-date-field" hidden><label class="label" for="f-date">Дата закупки</label>
     <input class="input" id="f-date" type="date"></div>
   <div class="field"><label class="label" for="f-name" id="f-name-label">Наименование товара</label>
-    <input class="input" id="f-name" placeholder="Например, профлист С21" autocomplete="off" autocapitalize="sentences" autocorrect="off" spellcheck="false" enterkeyhint="next">
+    <textarea class="input grow" id="f-name" rows="1" placeholder="Например, профлист С21" autocomplete="off" autocapitalize="sentences" autocorrect="off" spellcheck="false" enterkeyhint="next"></textarea>
     <div class="suggest" id="f-name-suggest"></div></div>
-  <div class="field" id="f-goods-field"><span class="label" id="f-goods-label">Фото товара</span>
-    <div class="thumbs" id="f-goods-list"></div>
-    <label class="photo" for="f-goods">
-      <span class="ic"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></span>
-      <span><b id="f-goods-title">Сфотографировать товар</b><br><span class="muted hint">Необязательно. Можно несколько снимков.</span></span>
-    </label>
-    <input class="file-input" type="file" id="f-goods" accept="image/*" capture="environment" tabindex="-1" aria-label="Фото товара">
-    <label class="linkbtn pick" for="f-goods-lib">Выбрать из галереи</label>
-    <input class="file-input" type="file" id="f-goods-lib" accept="image/*" multiple tabindex="-1" aria-label="Фото товара из галереи"></div>
   <div class="field"><label class="label" for="f-supplier" id="f-supplier-label">Поставщик</label>
-    <input class="input" id="f-supplier" placeholder="Начните вводить название" autocomplete="off" autocapitalize="sentences" autocorrect="off" spellcheck="false" enterkeyhint="next">
+    <textarea class="input grow" id="f-supplier" rows="1" placeholder="Начните вводить название" autocomplete="off" autocapitalize="sentences" autocorrect="off" spellcheck="false" enterkeyhint="next"></textarea>
     <div class="suggest" id="f-supplier-suggest"></div></div>
-  <div class="field"><label class="label" for="f-phone" id="f-phone-label">Телефон поставщика</label>
-    <input class="input" id="f-phone" type="tel" inputmode="tel" placeholder="Необязательно" autocomplete="off" enterkeyhint="next"></div>
-  <div class="field" id="f-place-field"><span class="label">Базар</span>
-    <div class="chips" id="f-place"></div>
-    <div class="row" id="f-place-new" hidden><input class="input" id="f-place-name" placeholder="Название базара" aria-label="Название базара" autocomplete="off"><button class="btn" type="button" id="f-place-save">Добавить</button></div>
-    <button class="linkbtn" type="button" id="f-place-add">+ Добавить базар</button></div>
-  <div class="field" id="f-sp-field"><span class="label" id="f-sp-label">Фото поставщика</span>
-    <span class="muted hint" id="f-sp-known-hint" hidden>Прошлые снимки. Нажмите, чтобы увеличить.</span>
-    <div class="thumbs" id="f-sp-known"></div>
-    <div class="thumbs" id="f-sp-list"></div>
-    <label class="photo" for="f-sp">
-      <span class="ic"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></span>
-      <span><b id="f-sp-title">Сфотографировать поставщика</b><br><span class="muted hint">Например, контейнер. В отчёт не попадает.</span></span>
-    </label>
-    <input class="file-input" type="file" id="f-sp" accept="image/*" capture="environment" tabindex="-1" aria-label="Фото поставщика">
-    <label class="linkbtn pick" for="f-sp-lib">Выбрать из галереи</label>
-    <input class="file-input" type="file" id="f-sp-lib" accept="image/*" multiple tabindex="-1" aria-label="Фото поставщика из галереи"></div>
   <div class="field"><label class="label" for="f-amount">Сумма, сом</label>
     <input class="input big" id="f-amount" inputmode="decimal" placeholder="0" autocomplete="off">
     <span class="muted hint" id="f-amount-hint" hidden>Сумма считается по позициям. Изменить её можно через позиции.</span></div>
@@ -431,6 +536,33 @@ tr[data-open]{cursor:pointer}
     <input class="file-input" type="file" id="f-photo" accept="image/*" capture="environment" tabindex="-1" aria-label="Фото чека">
     <label class="linkbtn pick" for="f-photo-lib">Выбрать из галереи</label>
     <input class="file-input" type="file" id="f-photo-lib" accept="image/*" multiple tabindex="-1" aria-label="Фото чека из галереи"></div>
+  <!-- Второстепенное — ниже суммы и фото чека: так сумма на первом экране (по просьбе пользователя). -->
+  <div class="field"><label class="label" for="f-phone" id="f-phone-label">Телефон поставщика</label>
+    <input class="input" id="f-phone" type="tel" inputmode="tel" placeholder="Необязательно" autocomplete="off" enterkeyhint="done"></div>
+  <div class="field" id="f-place-field"><span class="label">Базар</span>
+    <div class="chips" id="f-place"></div>
+    <div class="row" id="f-place-new" hidden><input class="input" id="f-place-name" placeholder="Название базара" aria-label="Название базара" autocomplete="off"><button class="btn" type="button" id="f-place-save">Добавить</button></div>
+    <button class="linkbtn" type="button" id="f-place-add">+ Добавить базар</button></div>
+  <div class="field" id="f-goods-field"><span class="label" id="f-goods-label">Фото товара</span>
+    <div class="thumbs" id="f-goods-list"></div>
+    <label class="photo" for="f-goods">
+      <span class="ic"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></span>
+      <span><b id="f-goods-title">Сфотографировать товар</b><br><span class="muted hint">Необязательно. Можно несколько снимков.</span></span>
+    </label>
+    <input class="file-input" type="file" id="f-goods" accept="image/*" capture="environment" tabindex="-1" aria-label="Фото товара">
+    <label class="linkbtn pick" for="f-goods-lib">Выбрать из галереи</label>
+    <input class="file-input" type="file" id="f-goods-lib" accept="image/*" multiple tabindex="-1" aria-label="Фото товара из галереи"></div>
+  <div class="field" id="f-sp-field"><span class="label" id="f-sp-label">Фото поставщика</span>
+    <span class="muted hint" id="f-sp-known-hint" hidden>Прошлые снимки. Нажмите, чтобы увеличить.</span>
+    <div class="thumbs" id="f-sp-known"></div>
+    <div class="thumbs" id="f-sp-list"></div>
+    <label class="photo" for="f-sp">
+      <span class="ic"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></span>
+      <span><b id="f-sp-title">Сфотографировать поставщика</b><br><span class="muted hint">Например, контейнер. В отчёт не попадает.</span></span>
+    </label>
+    <input class="file-input" type="file" id="f-sp" accept="image/*" capture="environment" tabindex="-1" aria-label="Фото поставщика">
+    <label class="linkbtn pick" for="f-sp-lib">Выбрать из галереи</label>
+    <input class="file-input" type="file" id="f-sp-lib" accept="image/*" multiple tabindex="-1" aria-label="Фото поставщика из галереи"></div>
   <div class="field"><label class="label" for="f-comment">Комментарий</label>
     <textarea class="input" id="f-comment" placeholder="Необязательно"></textarea></div>
   <div class="sticky-save"><div class="inner"><button class="btn primary full" id="f-save" type="button">Сохранить закупку</button></div></div>
@@ -459,7 +591,7 @@ tr[data-open]{cursor:pointer}
 
 <!-- SEARCH -->
 <section id="v-search" class="stack" hidden>
-  <div class="top"><button class="back" type="button" data-go="home">‹ Назад</button><h2>Поиск закупок</h2></div>
+  <div class="top"><button class="back" type="button" data-go="back">‹ Назад</button><h2>Поиск закупок</h2></div>
   <input class="input" id="q-input" type="search" inputmode="search" enterkeyhint="search" placeholder="Товар, поставщик, дата или сумма" aria-label="Поиск закупок" autocomplete="off" autocorrect="off" spellcheck="false">
   <div class="muted hint" id="q-hint"></div>
   <div class="list" id="q-list"></div>
@@ -519,7 +651,7 @@ tr[data-open]{cursor:pointer}
 <!-- ITEMS -->
 <section id="v-items" class="stack" hidden>
   <div class="top"><button class="back" type="button" data-go="card">‹ Назад</button><h2>Позиции</h2><span class="spacer"></span><span class="label num" id="i-no"></span></div>
-  <details class="peek" id="i-receipt" open><summary>Фото чека</summary><img class="photo-full" id="i-receipt-img" alt="Фото чека"></details>
+  <div class="field" id="i-receipt" hidden><span class="label">Фото документа</span><div class="thumbs" id="i-receipt-list"></div></div>
   <div class="items" id="i-rows"></div>
   <button class="linkbtn" type="button" id="i-add">+ Ещё позиция</button>
   <div class="items-total"><span>Итого по позициям</span><b id="i-total"></b></div>
@@ -550,9 +682,10 @@ tr[data-open]{cursor:pointer}
     <div id="r-stats" class="stack"></div>
     <div id="r-summary" class="stack">
       <div class="sum" id="r-sum"></div>
-      <div class="section-h"><h3>Реестр закупок</h3><span class="muted hint">листайте вбок →</span></div>
-      <div class="scroll"><table id="r-table"></table></div>
+      <div class="section-h"><h3>Реестр закупок</h3></div>
+      <div class="list" id="r-list"></div>
     </div>
+    <button class="btn primary full" type="button" id="r-send">Отправить бухгалтерии</button>
     <div class="export">
       <button class="btn" type="button" id="r-xlsx">Excel</button>
       <button class="btn" type="button" id="r-pdf">PDF</button>
@@ -565,7 +698,7 @@ tr[data-open]{cursor:pointer}
 
 <!-- CLOSE PERIOD -->
 <section id="v-close" class="stack" hidden>
-  <div class="top"><button class="back" type="button" data-go="report">‹ Отчёт</button><h2>Закрытие периода</h2></div>
+  <div class="top"><button class="back" type="button" data-go="back">‹ Назад</button><h2>Закрытие периода</h2></div>
   <div class="sum" id="cl-sum"></div>
   <div id="cl-notes" class="stack"></div>
   <div class="field"><label class="label" for="cl-ret">Возврат остатка в кассу, сом</label>
@@ -580,35 +713,47 @@ tr[data-open]{cursor:pointer}
 <!-- MORE -->
 <section id="v-more" class="stack" hidden>
   <div class="brand"><h1>Настройки</h1></div>
-  <div class="field"><label class="label" for="s-name">ФИО закупщика</label><input class="input" id="s-name" autocomplete="off"></div>
-  <div class="field"><label class="label" for="s-org">Организация</label><input class="input" id="s-org" autocomplete="off"></div>
-  <div class="section-h"><h3>Базары</h3></div>
-  <div class="list" id="s-baz"></div>
-  <div class="field"><label class="label" for="s-newbaz">Новый базар</label>
-    <div class="row"><input class="input" id="s-newbaz" placeholder="Название базара" autocomplete="off"><button class="btn" type="button" id="s-addbaz">Добавить</button></div></div>
-  <div class="section-h"><h3>Поставщики</h3><span class="muted tnum" id="s-sup-n"></span></div>
-  <div class="list" id="s-sup"></div>
-  <div class="section-h"><h3>Бэкап</h3></div>
-  <p class="muted hint" id="s-backup-note"></p>
-  <button class="btn full" type="button" id="s-backup">Сохранить копию данных</button>
+  <!-- Порядок по просьбе пользователя: сверху то, ради чего открывают вкладку (копия, архив), справочники свёрнуты, «Начать заново» — последним -->
+  <div class="section-h"><h3>Копия данных</h3></div>
+  <div id="s-backup-note"></div>
+  <button class="btn primary full" type="button" id="s-backup">Сохранить копию</button>
   <label class="btn full" for="s-restore">Восстановить из копии</label>
   <input class="file-input" type="file" id="s-restore" accept=".zip,application/zip" tabindex="-1" aria-label="Файл бэкапа">
-  <div class="section-h"><h3>Место на телефоне</h3></div>
+  <div class="section-h"><h3>Закрытые периоды и архив</h3></div>
   <p class="muted hint" id="s-usage"></p>
-  <button class="btn full" type="button" id="s-archive">Удалить закрытые периоды</button>
+  <div class="list"><button class="item plain" type="button" id="s-archive"><span class="body"><span class="t bad">Удалить закрытые периоды</span><span class="s wrap" id="s-archive-sub"></span></span><span class="chev">›</span></button></div>
   <label class="btn full" for="s-unarchive">Загрузить архив</label>
   <input class="file-input" type="file" id="s-unarchive" accept=".zip,application/zip" tabindex="-1" aria-label="Файл архива">
-  <button class="btn full" type="button" id="s-log">Журнал изменений</button>
+  <button class="fold-h" type="button" id="s-sup-h" data-fold="sup" aria-expanded="false" aria-controls="s-sup-box"><span class="h">Поставщики</span><span class="v" id="s-sup-n"></span></button>
+  <div class="stack" id="s-sup-box" hidden>
+    <div id="s-sup-debt"></div>
+    <div class="list" id="s-sup"></div>
+  </div>
+  <button class="fold-h" type="button" id="s-baz-h" data-fold="baz" aria-expanded="false" aria-controls="s-baz-box"><span class="h">Базары</span><span class="v" id="s-baz-n"></span></button>
+  <div class="stack" id="s-baz-box" hidden>
+    <div class="list" id="s-baz"></div>
+    <div class="field"><label class="label" for="s-newbaz">Новый базар</label>
+      <div class="row"><input class="input" id="s-newbaz" placeholder="Название базара" autocomplete="off"><button class="btn" type="button" id="s-addbaz">Добавить</button></div></div>
+  </div>
+  <div class="section-h"><h3>Для отчёта</h3></div>
+  <div class="field"><label class="label" for="s-name">ФИО закупщика</label><input class="input" id="s-name" autocomplete="off"></div>
+  <div class="field"><label class="label" for="s-org">Организация</label><input class="input" id="s-org" autocomplete="off"></div>
   <div class="section-h"><h3>Приложение</h3></div>
+  <div class="list"><button class="item plain" type="button" id="s-log"><span class="body"><span class="t">Журнал изменений</span><span class="s wrap">правки, сторно и удаления записей</span></span><span class="chev">›</span></button></div>
   <p class="muted hint" id="s-version"></p>
   <button class="btn full" type="button" id="s-update">Проверить обновление</button>
-  <button class="btn danger full" type="button" id="s-wipe">Удалить все записи</button>
+  <!-- Необратимое — отдельно и последним: рядом с «Проверить обновление» оно читалось как ещё одна кнопка про версию -->
+  <div class="stack danger-zone">
+    <div class="section-h"><h3>Начать заново</h3></div>
+    <p class="muted hint">Удаляется весь учёт: периоды, выдачи, закупки с фото чеков, возвраты, погашения и журнал. Нумерация начнётся с №001. ФИО, организация, поставщики, базары и База остаются.</p>
+    <button class="btn danger full" type="button" id="s-wipe">Удалить все записи</button>
+  </div>
 </section>
 
 <!-- DICTIONARY ENTRY -->
 <section id="v-dict" class="stack" hidden>
   <div class="top"><button class="back" type="button" data-go="back">‹ Назад</button><h2 id="d-title"></h2></div>
-  <div class="field"><label class="label" for="d-name">Название</label><input class="input" id="d-name" autocomplete="off"></div>
+  <div class="field"><label class="label" for="d-name">Название</label><textarea class="input grow" id="d-name" rows="1" autocomplete="off" autocapitalize="sentences" enterkeyhint="next"></textarea></div>
   <div id="d-sup-fields" class="stack">
     <div class="field"><label class="label" for="d-place">Базар</label><input class="input" id="d-place" autocomplete="off"></div>
     <div class="field"><label class="label" for="d-phone">Телефон</label><input class="input" id="d-phone" type="tel" autocomplete="off"></div>
@@ -620,7 +765,7 @@ tr[data-open]{cursor:pointer}
 
 <!-- RESTORE -->
 <section id="v-restore" class="stack" hidden>
-  <div class="top"><button class="back" type="button" data-go="more">‹ Настройки</button><h2>Восстановление</h2></div>
+  <div class="top"><button class="back" type="button" data-go="back">‹ Назад</button><h2>Восстановление</h2></div>
   <div class="note warn"><span>Все данные на телефоне будут заменены данными из копии. Объединения нет, отменить замену нельзя.</span></div>
   <div class="sum" id="rs-sum"></div>
   <button class="btn full" type="button" id="rs-backup">Сначала сохранить текущие данные</button>
@@ -640,7 +785,7 @@ tr[data-open]{cursor:pointer}
 
 <!-- UNARCHIVE -->
 <section id="v-unarchive" class="stack" hidden>
-  <div class="top"><button class="back" type="button" data-go="more">‹ Настройки</button><h2>Загрузка архива</h2></div>
+  <div class="top"><button class="back" type="button" data-go="back">‹ Назад</button><h2>Загрузка архива</h2></div>
   <p class="muted hint">Записи из архива добавятся к текущим. Текущие записи не изменятся.</p>
   <div class="sum" id="ua-sum"></div>
   <div id="ua-note" class="stack"></div>
@@ -649,7 +794,7 @@ tr[data-open]{cursor:pointer}
 
 <!-- WIPE -->
 <section id="v-wipe" class="stack" hidden>
-  <div class="top"><button class="back" type="button" data-go="more">‹ Настройки</button><h2>Удаление записей</h2></div>
+  <div class="top"><button class="back" type="button" data-go="back">‹ Назад</button><h2>Удаление записей</h2></div>
   <div class="note bad"><span>Будут удалены все периоды, включая открытый, выдачи, закупки с фото чеков и товара, возвраты, погашения и журнал изменений. Нумерация начнётся с №001. Отменить это нельзя.</span></div>
   <div class="sum" id="w-sum"></div>
   <div id="w-note" class="stack"></div>
@@ -662,7 +807,7 @@ tr[data-open]{cursor:pointer}
 
 <!-- LOG -->
 <section id="v-log" class="stack" hidden>
-  <div class="top"><button class="back" type="button" data-go="more">‹ Настройки</button><h2>Журнал изменений</h2></div>
+  <div class="top"><button class="back" type="button" data-go="back">‹ Назад</button><h2>Журнал изменений</h2></div>
   <div class="list" id="l-list"></div>
 </section>
 
@@ -674,9 +819,21 @@ tr[data-open]{cursor:pointer}
   <button class="tab" type="button" data-go="report"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h7"/></svg>Отчёт</button>
   <button class="tab" type="button" data-go="more"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h10"/></svg>Настройки</button>
 </div></nav>
-<div class="ready" id="ready" hidden><span id="ready-name"></span><button class="btn primary full" type="button" id="ready-send">Отправить файл</button><button class="btn full" type="button" id="ready-close" hidden>Закрыть</button></div>
+<div class="ready" id="ready" hidden><span id="ready-name"></span><button class="btn primary full" type="button" id="ready-send">Отправить файл</button><button class="btn full" type="button" id="ready-close">Закрыть</button></div>
 <div class="ready" id="update" hidden><span><b>Вышло обновление.</b> Оно уже загружено, нажмите «Обновить», чтобы перейти на новую версию.</span><div class="btn-row"><button class="btn primary" type="button" id="update-do">Обновить</button><button class="btn" type="button" id="update-later">Позже</button></div></div>
-<div class="toast" id="toast" hidden></div>
+<div class="toast" id="toast" role="status" hidden></div>
+<div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-label="Фото на весь экран" hidden>
+  <div class="vw-shade"></div>
+  <div class="vw-bar"><span class="vw-cap" id="vw-cap"></span>
+    <button class="vw-btn" type="button" id="vw-close" aria-label="Закрыть"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+  <div class="vw-stage" id="vw-stage"><img id="vw-img" alt="" draggable="false"></div>
+  <div class="vw-bar vw-foot">
+    <div class="vw-nav" id="vw-nav">
+      <button class="vw-btn" type="button" id="vw-prev" aria-label="Предыдущее фото"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <span class="vw-count" id="vw-count"></span>
+      <button class="vw-btn" type="button" id="vw-next" aria-label="Следующее фото"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg></button></div>
+    <button class="btn danger full" type="button" id="vw-del" hidden></button></div>
+</div>
 
 <script src="vendor/dexie.min.js"></script>
 <script src="db.js"></script>

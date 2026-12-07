@@ -174,13 +174,21 @@ async function getSetting(key) {
   return row ? row.value : undefined;
 }
 
-// Напоминание о бэкапе: больше 7 дней или больше 20 закупок с прошлого раза. null, если пока рано.
-async function backupReminder() {
+// Сколько дней и закупок с прошлой копии; null, пока закупок нет. Настройки показывают это всегда, главная — когда пора.
+// Дни календарные, а не по 24 часа: копия вчера в 20:00 утром — «вчера», а не «сегодня». Date.UTC — без сдвига на перевод часов.
+const calendarDay = iso => Date.UTC(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10)));
+async function backupAge() {
   const [first, lastAt] = await Promise.all([db.purchases.orderBy('dt').first(), getSetting('lastBackupAt')]);
   if (!first) return null;
-  const days = Math.floor((Date.now() - new Date(lastAt || first.dt).getTime()) / 864e5);
+  const days = Math.round((calendarDay(nowLocal()) - calendarDay(lastAt || first.dt)) / 864e5);
   const count = await (lastAt ? db.purchases.where('dt').above(lastAt).count() : db.purchases.count());
-  return days > BACKUP_MAX_DAYS || count > BACKUP_MAX_PURCHASES ? { days, count, never: !lastAt } : null;
+  return { days, count, never: !lastAt, due: days > BACKUP_MAX_DAYS || count > BACKUP_MAX_PURCHASES };
+}
+
+// Напоминание о бэкапе: больше 7 дней или больше 20 закупок с прошлого раза. null, если пока рано.
+async function backupReminder() {
+  const age = await backupAge();
+  return age && age.due ? age : null;
 }
 
 // Номер, который получит следующая закупка. Только для показа: выдаётся он в savePurchase.
@@ -363,13 +371,6 @@ function savePurchaseItems(id, items) {
     await assertDebtCovers(purchase, changes);
     await applyChanges(db.purchases, 'purchase', purchase, changes);
   });
-}
-
-// Вечером чеки разбираются подряд: следующая закупка периода без позиций, после последней — с начала.
-async function nextWithoutItems({ id, periodId }) {
-  const purchases = await db.purchases.where('periodId').equals(periodId).toArray();
-  const rest = purchases.filter(p => p.status === 'active' && !p.items.length && p.id !== id);
-  return rest.length ? { purchase: rest.find(p => p.id > id) || rest[0], left: rest.length } : null;
 }
 
 // Деньги за закупку уже отданы поставщику: сначала удаляются погашения.
